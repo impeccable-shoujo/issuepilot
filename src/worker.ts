@@ -199,7 +199,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 	const worktree = `${config.workDir}/${record.id}`;
 	try {
 		const issue = await client.getIssue(config.issue);
-		await deps.git.cloneRepo(config.repo, worktree, { token: process.env.GITHUB_TOKEN });
+		await deps.git.cloneRepo(config.repo, worktree, { token: process.env.GITHUB_TOKEN, protocol: config.gitProtocol });
 		const branch = `issuepilot/issue-${config.issue}-${deps.randomId()}`;
 		record.branch = branch;
 		await deps.git.createFixBranch(worktree, branch);
@@ -248,9 +248,10 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 
 		if (outcome.kind === "fixed" && changes.dirty) {
 			await deps.git.commitFix(worktree, config.issue, outcome.summary);
-			const token = process.env.GITHUB_TOKEN;
-			if (!token) throw new Error("GITHUB_TOKEN is required to push the fix branch");
-			await deps.git.pushBranch(worktree, branch, token);
+			if (config.gitProtocol === "https" && !process.env.GITHUB_TOKEN) {
+				throw new Error("GITHUB_TOKEN is required to push over https; set it or use ISSUEPILOT_GIT_PROTOCOL=ssh");
+			}
+			await deps.git.pushBranch(worktree, branch, process.env.GITHUB_TOKEN ?? "", config.gitProtocol);
 			const base = await deps.git.defaultBranch(worktree);
 			const prUrl = await client.openDraftPr({
 				branch,

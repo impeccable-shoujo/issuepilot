@@ -1,5 +1,7 @@
 node_modules/
 dist/
 runs/
+work/
+models.local.json
 *.log
 .env

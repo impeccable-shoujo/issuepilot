@@ -10,6 +10,8 @@ import { execFile } from "node:child_process";
 export interface GitOptions {
 	/** GitHub token for push; optional for read-only operations. */
 	token: string | undefined;
+	/** Transport for remote access; ssh uses the local agent's keys. Defaults to https. */
+	protocol?: "https" | "ssh";
 	/** Working directory for the command. */
 	cwd?: string;
 }
@@ -38,9 +40,13 @@ function pushAuthArgs(token: string): string[] {
 	return ["-c", `http.extraheader=AUTHORIZATION: basic ${basic}`];
 }
 
+function remoteUrl(repo: string, protocol: "https" | "ssh"): string {
+	return protocol === "ssh" ? `git@github.com:${repo}.git` : `https://github.com/${repo}.git`;
+}
+
 /** Shallow-clone `repo` into `dir`, with enough history for a meaningful diff. */
 export async function cloneRepo(repo: string, dir: string, options: GitOptions): Promise<void> {
-	await run(["clone", "--depth=50", `https://github.com/${repo}.git`, dir], options);
+	await run(["clone", "--depth=50", remoteUrl(repo, options.protocol ?? "https"), dir], options);
 }
 
 /** Create and check out the fix branch from the remote default branch. */
@@ -64,8 +70,12 @@ export async function commitFix(dir: string, issue: number, summary: string): Pr
 	return run(["rev-parse", "--short", "HEAD"], { cwd: dir, token: undefined }).then((output) => output.trim());
 }
 
-/** Push the fix branch to origin. */
-export async function pushBranch(dir: string, branch: string, token: string): Promise<void> {
+/** Push the fix branch to origin. https uses a token header; ssh uses the local agent. */
+export async function pushBranch(dir: string, branch: string, token: string, protocol: "https" | "ssh" = "https"): Promise<void> {
+	if (protocol === "ssh") {
+		await run(["push", "--set-upstream", "origin", branch], { cwd: dir, token: undefined });
+		return;
+	}
 	await run([...pushAuthArgs(token), "push", "--set-upstream", "origin", branch], { cwd: dir, token });
 }
 

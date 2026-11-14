@@ -54,6 +54,7 @@ comments on the issue.
 | `ISSUEPILOT_COMMENT` | `1` (`0` disables) | Post progress comments to the issue |
 | `ISSUEPILOT_RUNS_DIR` | `runs` | Directory for run records |
 | `ISSUEPILOT_WORK_DIR` | `work` | Directory for task worktrees |
+| `ISSUEPILOT_GIT_PROTOCOL` | `https` (`ssh` uses local keys) | Transport for clone and push |
 | `GITHUB_TOKEN` | gh auth | Token for comments, push, and PR creation |
 
 CLI flags override the environment: `--model`, `--budget-usd`,

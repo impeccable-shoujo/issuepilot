@@ -9,6 +9,8 @@ export interface RunConfig {
 	model: string | undefined;
 	/** API key for the model's provider, passed to ModelRuntime. */
 	apiKey: string | undefined;
+	/** Path to a models.json overlay defining custom providers/models. */
+	modelsFile: string | undefined;
 	/** Spend cap in USD per run. The session is aborted when exceeded. */
 	budgetUsd: number;
 	/** Wall-clock cap in minutes per run. The session is aborted when exceeded. */
@@ -17,6 +19,8 @@ export interface RunConfig {
 	runsDir: string;
 	/** Directory for task worktrees. */
 	workDir: string;
+	/** Transport for GitHub git operations: https (token) or ssh (local agent keys). */
+	gitProtocol: "https" | "ssh";
 	/** Post progress comments to the issue. */
 	comment: boolean;
 }
@@ -43,10 +47,12 @@ export function resolveConfig(options: {
 		issue: options.issue,
 		model: options.model ?? process.env.ISSUEPILOT_MODEL,
 		apiKey: process.env.ISSUEPILOT_API_KEY,
+		modelsFile: process.env.ISSUEPILOT_MODELS_FILE,
 		budgetUsd: options.budgetUsd ?? envNumber(process.env.ISSUEPILOT_BUDGET_USD, DEFAULT_BUDGET_USD),
 		timeoutMinutes: options.timeoutMinutes ?? envNumber(process.env.ISSUEPILOT_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES),
 		runsDir: process.env.ISSUEPILOT_RUNS_DIR ?? "runs",
 		workDir: process.env.ISSUEPILOT_WORK_DIR ?? "work",
+		gitProtocol: process.env.ISSUEPILOT_GIT_PROTOCOL === "ssh" ? "ssh" : "https",
 		comment: options.comment ?? process.env.ISSUEPILOT_COMMENT !== "0",
 	};
 }
