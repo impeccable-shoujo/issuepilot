@@ -11,6 +11,8 @@ export interface RunConfig {
 	apiKey: string | undefined;
 	/** Path to a models.json overlay defining custom providers/models. */
 	modelsFile: string | undefined;
+	/** Reasoning effort for the model, when the model supports thinking. */
+	thinkingLevel: "minimal" | "low" | "medium" | "high" | undefined;
 	/** Spend cap in USD per run. The session is aborted when exceeded. */
 	budgetUsd: number;
 	/** Wall-clock cap in minutes per run. The session is aborted when exceeded. */
@@ -33,6 +35,17 @@ function envNumber(value: string | undefined, fallback: number): number {
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+const THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
+
+/** Validate ISSUEPILOT_THINKING (trust boundary: environment input). */
+function parseThinkingLevel(value: string | undefined): "minimal" | "low" | "medium" | "high" | undefined {
+	if (!value) return undefined;
+	const normalized = value.trim().toLowerCase();
+	return (THINKING_LEVELS as readonly string[]).includes(normalized)
+		? (normalized as (typeof THINKING_LEVELS)[number])
+		: undefined;
+}
+
 /** Resolve the effective config for one run. CLI flags override environment variables. */
 export function resolveConfig(options: {
 	repo: string;
@@ -48,6 +61,7 @@ export function resolveConfig(options: {
 		model: options.model ?? process.env.ISSUEPILOT_MODEL,
 		apiKey: process.env.ISSUEPILOT_API_KEY,
 		modelsFile: process.env.ISSUEPILOT_MODELS_FILE,
+		thinkingLevel: parseThinkingLevel(process.env.ISSUEPILOT_THINKING),
 		budgetUsd: options.budgetUsd ?? envNumber(process.env.ISSUEPILOT_BUDGET_USD, DEFAULT_BUDGET_USD),
 		timeoutMinutes: options.timeoutMinutes ?? envNumber(process.env.ISSUEPILOT_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES),
 		runsDir: process.env.ISSUEPILOT_RUNS_DIR ?? "runs",

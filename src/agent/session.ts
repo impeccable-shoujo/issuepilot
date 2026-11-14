@@ -4,7 +4,6 @@
  * system prompt, and the model/auth runtime.
  */
 
-import { getModel } from "@earendil-works/pi-ai/compat";
 import {
 	createAgentSession,
 	DefaultResourceLoader,
@@ -26,18 +25,11 @@ export interface CreatedSession {
 
 const TOOL_SET = ["read", "bash", "edit", "write", "grep", "todo"] as const;
 
-/** Parse a `provider/model-id` string. Returns undefined when unset. */
-function resolveModel(spec: string | undefined) {
-	if (!spec) return undefined;
+/** Parse a `provider/model-id` string into provider and id. */
+function splitModelSpec(spec: string): { provider: string; id: string } | undefined {
 	const slash = spec.indexOf("/");
 	if (slash === -1) return undefined;
-	const provider = spec.slice(0, slash);
-	const id = spec.slice(slash + 1);
-	// getModel keys on closed unions; the lookup itself validates the CLI-provided strings.
-	const lookup = getModel as (provider: string, id: string) => ReturnType<typeof getModel>;
-	const model = lookup(provider, id);
-	if (!model) throw new Error(`Model not found in catalog: ${spec}`);
-	return model;
+	return { provider: spec.slice(0, slash), id: spec.slice(slash + 1) };
 }
 
 /**
@@ -68,12 +60,17 @@ export async function createFixSession(options: {
 	});
 	await resourceLoader.reload();
 
-	const model = resolveModel(config.model);
-	const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false });
+	const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: config.modelsFile });
+	let model: ReturnType<ModelRuntime["getModel"]> | undefined;
+	if (config.model) {
+		const spec = splitModelSpec(config.model);
+		if (!spec) throw new Error(`Invalid model spec: ${config.model}, expected provider/model-id`);
+		// Resolve through the runtime so custom providers from ~/.pi/agent/models.json work.
+		model = modelRuntime.getModel(spec.provider, spec.id);
+		if (!model) throw new Error(`Model not found: ${config.model}`);
+	}
 	if (model && config.apiKey) {
-		// The catalog stores provider ids as strings; setRuntimeApiKey narrows them to the known set.
-		const providerId = model.provider as Parameters<ModelRuntime["setRuntimeApiKey"]>[0];
-		await modelRuntime.setRuntimeApiKey(providerId, config.apiKey);
+		await modelRuntime.setRuntimeApiKey(model.provider, config.apiKey);
 	}
 	const settingsManager = SettingsManager.inMemory({
 		compaction: { enabled: true },
@@ -86,6 +83,7 @@ export async function createFixSession(options: {
 		model,
 		modelRuntime,
 		tools: [...TOOL_SET],
+		thinkingLevel: config.thinkingLevel,
 		resourceLoader,
 		sessionManager: SessionManager.inMemory(cwd),
 		settingsManager,
