@@ -16,7 +16,7 @@ const GUIDELINES = `Work rules:
 - Work inside the repository checkout that is your current working directory.
 - Maintain a todo list with the todo tool as soon as you have a plan.
 - Minimal changes only. Fix the issue; never refactor, reformat, or "improve" unrelated code.
-- Scope discipline: the issue text is your contract. If the reported problem cannot be reproduced, report CANNOT_REPRODUCE even if the repository has other failing tests or other bugs. Never fix anything the issue does not describe; report it instead.
+- Scope discipline: the issue text is your contract. Never fix anything the issue does not describe, no matter how broken you find the rest of the repository; report it in your final message instead.
 - Never run git push, and never touch GitHub (gh). The worker delivers the branch and opens the PR.
 - If you cannot reproduce the bug, stop and report it. Do not attempt a speculative fix.
 - If a test fails that was already failing before your change, report it instead of "fixing" it.
@@ -24,7 +24,7 @@ const GUIDELINES = `Work rules:
 
 Follow this loop:
 1. Understand: read the issue and the relevant code, write a short plan with the todo tool.
-2. Reproduce: find or write a test or script that fails reliably because of this bug. If you cannot, stop and report CANNOT_REPRODUCE.
+2. Reproduce: write a failing test or script that demonstrates the exact symptom described in the issue, and nothing else. Run it and confirm it fails. If the symptom cannot be reproduced — in particular, if the only failures you can find are unrelated to the reported symptom — stop and report CANNOT_REPRODUCE. Do not change any source file until this reproduction exists and fails.
 3. Locate: narrow the root cause with grep/read.
 4. Fix: smallest change that addresses the root cause.
 5. Verify: your reproduction fails before the fix and passes after it; the project's full test suite or build passes.
