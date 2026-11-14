@@ -1,0 +1,58 @@
+/**
+ * Run records: one JSON file per run under runs/. The record is the single
+ * data layer shared by `run` (writes) and the future `eval` command (reads).
+ */
+
+import { mkdir, writeFile } from "node:fs/promises";
+
+export type RunStatus = "pr_opened" | "failed" | "budget_exceeded";
+
+export type FailureCategory = "cannot_reproduce" | "tests_failed" | "gate_blocked" | "budget" | "other";
+
+export interface PhaseTiming {
+	/** Epoch milliseconds when the agent run started. */
+	startedAt: number;
+	/** Epoch milliseconds when the agent run settled. */
+	finishedAt: number | undefined;
+}
+
+export interface RunRecord {
+	/** Short run id, used as the file name stem. */
+	id: string;
+	repo: string;
+	issue: number;
+	status: RunStatus;
+	/** Set when status is not pr_opened. */
+	failureCategory: FailureCategory | undefined;
+	/** Human-readable outcome: PR URL, failure reason, or budget note. */
+	outcome: string;
+	/** URL of the opened draft PR, when status is pr_opened. */
+	prUrl: string | undefined;
+	/** Branch the fix was pushed to. */
+	branch: string | undefined;
+	model: string | undefined;
+	phases: PhaseTiming;
+	/** Total spend in USD as reported by the provider/catalog. */
+	costUsd: number;
+	/** Cumulative token usage. */
+	tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };
+	/** Dangerous commands the safety gate blocked. */
+	blockedCommands: string[];
+}
+
+function pad(n: number): string {
+	return String(n).padStart(2, "0");
+}
+
+/** Build a file-name-safe run id, e.g. `20261114-093012-issue42`. */
+export function makeRunId(now: Date, issue: number): string {
+	return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}-issue${issue}`;
+}
+
+/** Write a run record as `<runsDir>/<id>.json`, creating the directory if needed. */
+export async function writeRunRecord(runsDir: string, record: RunRecord): Promise<string> {
+	await mkdir(runsDir, { recursive: true });
+	const file = `${runsDir}/${record.id}.json`;
+	await writeFile(file, `${JSON.stringify(record, null, "\t")}\n`, "utf8");
+	return file;
+}
