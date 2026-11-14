@@ -1,0 +1,103 @@
+/**
+ * CLI entry point. P1 commands:
+ * - `issuepilot run owner/repo#42` — run the fix pipeline for one issue.
+ * `eval` and `serve` arrive in P2/P3.
+ */
+
+import { parseIssueRef, resolveConfig } from "./config.ts";
+import { runIssue } from "./worker.ts";
+
+interface RunFlags {
+	model?: string;
+	budgetUsd?: number;
+	timeoutMinutes?: number;
+	noComment?: boolean;
+}
+
+const USAGE = `Usage:
+  issuepilot run owner/repo#42 [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 30] [--no-comment]
+
+Environment:
+  ISSUEPILOT_MODEL            provider/model-id (overridden by --model)
+  ISSUEPILOT_API_KEY          API key for the model's provider (or use pi's stored auth)
+  ISSUEPILOT_BUDGET_USD       spend cap per run (default 0.5)
+  ISSUEPILOT_TIMEOUT_MINUTES  wall-clock cap per run (default 30)
+  GITHUB_TOKEN                token used for issue comments, push, and PR creation`;
+
+function parseRunFlags(argv: string[]): { ref: string; flags: RunFlags } | { error: string } {
+	const positional = argv.filter((arg) => !arg.startsWith("--"));
+	if (positional.length !== 1) {
+		return { error: "expected exactly one issue reference, e.g. owner/repo#42" };
+	}
+	const flags: RunFlags = {};
+	for (let index = 0; index < argv.length; index++) {
+		const arg = argv[index];
+		const value = argv[index + 1];
+		switch (arg) {
+			case "--model":
+				if (!value) return { error: "--model requires a value" };
+				flags.model = value;
+				index++;
+				break;
+			case "--budget-usd": {
+				const parsed = Number(value);
+				if (!value || !Number.isFinite(parsed) || parsed <= 0) return { error: "--budget-usd requires a positive number" };
+				flags.budgetUsd = parsed;
+				index++;
+				break;
+			}
+			case "--timeout-minutes": {
+				const parsed = Number(value);
+				if (!value || !Number.isFinite(parsed) || parsed <= 0) return { error: "--timeout-minutes requires a positive number" };
+				flags.timeoutMinutes = parsed;
+				index++;
+				break;
+			}
+			case "--no-comment":
+				flags.noComment = true;
+				break;
+			default:
+				if (arg.startsWith("--")) return { error: `unknown flag: ${arg}` };
+		}
+	}
+	return { ref: positional[0], flags };
+}
+
+async function main(argv: string[]): Promise<number> {
+	const [command, ...rest] = argv;
+	if (command !== "run") {
+		console.error(USAGE);
+		return command === undefined || command === "--help" || command === "-h" ? 0 : 1;
+	}
+	const parsed = parseRunFlags(rest);
+	if ("error" in parsed) {
+		console.error(`error: ${parsed.error}\n\n${USAGE}`);
+		return 1;
+	}
+	const issueRef = parseIssueRef(parsed.ref);
+	if (!issueRef) {
+		console.error(`error: invalid issue reference "${parsed.ref}", expected owner/repo#42\n\n${USAGE}`);
+		return 1;
+	}
+
+	const config = resolveConfig({
+		repo: issueRef.repo,
+		issue: issueRef.issue,
+		model: parsed.flags.model,
+		budgetUsd: parsed.flags.budgetUsd,
+		timeoutMinutes: parsed.flags.timeoutMinutes,
+		comment: !parsed.flags.noComment,
+	});
+
+	console.error(`[issuepilot] run ${config.repo}#${config.issue} model=${config.model ?? "(settings default)"} budget=$${config.budgetUsd}`);
+	const result = await runIssue(config);
+
+	const { record } = result;
+	console.error(`[issuepilot] status=${record.status} cost=$${record.costUsd.toFixed(4)}${record.blockedCommands.length > 0 ? ` blocked=${record.blockedCommands.length}` : ""}`);
+	if (result.recordPath) console.error(`[issuepilot] run record: ${result.recordPath}`);
+	if (result.prUrl) console.log(result.prUrl);
+	else console.error(`[issuepilot] outcome: ${record.outcome}`);
+	return record.status === "pr_opened" ? 0 : 1;
+}
+
+process.exitCode = await main(process.argv.slice(2));
