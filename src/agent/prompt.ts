@@ -1,0 +1,50 @@
+/**
+ * System prompt for the fix agent: role, the issue to fix, the six-phase loop,
+ * failure rules, and the RESULT marker the worker parses for the outcome.
+ */
+
+export interface IssueInput {
+	repo: string;
+	number: number;
+	title: string;
+	body: string;
+	/** Issue comments, rendered `@author: text`, oldest first. */
+	comments: string[];
+}
+
+const GUIDELINES = `Work rules:
+- Work inside the repository checkout that is your current working directory.
+- Maintain a todo list with the todo tool as soon as you have a plan.
+- Minimal changes only. Fix the issue; never refactor, reformat, or "improve" unrelated code.
+- Never run git push, and never touch GitHub (gh). The worker delivers the branch and opens the PR.
+- If you cannot reproduce the bug, stop and report it. Do not attempt a speculative fix.
+- If a test fails that was already failing before your change, report it instead of "fixing" it.
+- Commit your change on the current branch with a message that references the issue number.
+
+Follow this loop:
+1. Understand: read the issue and the relevant code, write a short plan with the todo tool.
+2. Reproduce: find or write a test or script that fails reliably because of this bug. If you cannot, stop and report CANNOT_REPRODUCE.
+3. Locate: narrow the root cause with grep/read.
+4. Fix: smallest change that addresses the root cause.
+5. Verify: your reproduction fails before the fix and passes after it; the project's full test suite or build passes.
+6. Deliver: commit on the current branch, then finish with exactly one RESULT line (see below).`;
+
+/**
+ * Build the agent system prompt for one issue.
+ * The RESULT line is a worker contract: the last line of the final message.
+ */
+export function buildSystemPrompt(issue: IssueInput): string {
+	const comments = issue.comments.length > 0 ? `\n\nComments:\n${issue.comments.join("\n")}` : "";
+	return `You are a software engineer fixing GitHub issue #${issue.number} in ${issue.repo}.
+
+Issue #${issue.number}: ${issue.title}
+
+${issue.body || "(no description)"}${comments}
+
+${GUIDELINES}
+
+End your final message with exactly one of these lines:
+RESULT: FIXED <one sentence describing the change>
+RESULT: CANNOT_REPRODUCE <why the bug could not be reproduced>
+RESULT: BLOCKED <what blocks the fix: missing design decision, pre-existing failure, ...>`;
+}
