@@ -40,18 +40,19 @@ describe("GitHubClient", () => {
 	});
 
 	it("opens a draft PR and returns its URL", async () => {
-		const { exec } = execWith({
-			"pr create --repo owner/repo --draft --head fix --base main --title t --body-file - b":
+		const { exec, calls } = execWith({
+			"pr create --repo owner/repo --draft --head fix --base main --title t --body-file -":
 				"https://github.com/owner/repo/pull/7\n",
 		});
 		const client = new GitHubClient("owner/repo", exec);
 		const url = await client.openDraftPr({ branch: "fix", base: "main", title: "t", body: "b" });
 		expect(url).toBe("https://github.com/owner/repo/pull/7");
+		expect(calls[0]?.stdin).toBe("b");
 	});
 
 	it("fails when gh returns no PR URL", async () => {
 		const { exec } = execWith({
-			"pr create --repo owner/repo --draft --head fix --base main --title t --body-file - b": "nothing",
+			"pr create --repo owner/repo --draft --head fix --base main --title t --body-file -": "nothing",
 		});
 		const client = new GitHubClient("owner/repo", exec);
 		await expect(client.openDraftPr({ branch: "fix", base: "main", title: "t", body: "b" })).rejects.toThrow("no URL");

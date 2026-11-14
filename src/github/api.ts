@@ -70,22 +70,24 @@ export class GitHubClient {
 
 	/** Open a draft PR from `branch` into `base`. Returns the PR URL. */
 	async openDraftPr(options: { branch: string; base: string; title: string; body: string }): Promise<string> {
-		const output = await this.exec([
-			"pr",
-			"create",
-			"--repo",
-			this.repo,
-			"--draft",
-			"--head",
-			options.branch,
-			"--base",
-			options.base,
-			"--title",
-			options.title,
-			"--body-file",
-			"-",
+		const output = await this.exec(
+			[
+				"pr",
+				"create",
+				"--repo",
+				this.repo,
+				"--draft",
+				"--head",
+				options.branch,
+				"--base",
+				options.base,
+				"--title",
+				options.title,
+				"--body-file",
+				"-",
+			],
 			options.body,
-		]);
+		);
 		const url = output.trim().split("\n").find((line) => line.startsWith("http"));
 		if (!url) throw new Error(`gh pr create returned no URL: ${output.trim()}`);
 		return url;
