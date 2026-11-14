@@ -46,7 +46,14 @@ function remoteUrl(repo: string, protocol: "https" | "ssh"): string {
 
 /** Shallow-clone `repo` into `dir`, with enough history for a meaningful diff. */
 export async function cloneRepo(repo: string, dir: string, options: GitOptions): Promise<void> {
-	await run(["clone", "--depth=50", remoteUrl(repo, options.protocol ?? "https"), dir], options);
+	// autocrlf off: end-of-line conversion would otherwise rewrite every cloned file.
+	await run(["-c", "core.autocrlf=false", "clone", "--depth=50", remoteUrl(repo, options.protocol ?? "https"), dir], options);
+}
+
+/** Capture the branch-point commit; the baseline the fix diff is measured against. */
+export async function captureBase(dir: string): Promise<string> {
+	const output = await run(["rev-parse", "HEAD"], { cwd: dir, token: undefined });
+	return output.trim();
 }
 
 /** Create and check out the fix branch from the remote default branch. */
@@ -54,15 +61,17 @@ export async function createFixBranch(dir: string, branch: string): Promise<void
 	await run(["checkout", "-b", branch], { cwd: dir, token: undefined });
 }
 
-/** Stage everything and report whether there is anything to commit. */
-export async function collectChanges(dir: string): Promise<GitChange> {
+/** Stage everything and report changes relative to the base commit (covers agent-made commits). */
+export async function collectChanges(dir: string, base: string): Promise<GitChange> {
 	await run(["add", "--all"], { cwd: dir, token: undefined });
-	const stat = await run(["diff", "--cached", "--stat"], { cwd: dir, token: undefined });
+	const stat = await run(["diff", base, "--stat"], { cwd: dir, token: undefined });
 	return { dirty: stat.trim().length > 0, stat: stat.trim() };
 }
 
-/** Commit staged changes. */
-export async function commitFix(dir: string, issue: number, summary: string): Promise<string> {
+/** Commit staged changes, or return the existing HEAD when the agent already committed. */
+export async function commitFix(dir: string, issue: number, summary: string, base: string): Promise<string> {
+	const head = (await run(["rev-parse", "HEAD"], { cwd: dir, token: undefined })).trim();
+	if (head !== base) return head;
 	await run(
 		["commit", "--all", "--message", `fix: ${summary}\n\nAutomated fix by IssuePilot for #${issue}.`],
 		{ cwd: dir, token: undefined },

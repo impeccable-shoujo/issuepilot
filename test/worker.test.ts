@@ -47,6 +47,7 @@ function makeDeps(options: {
 			cloneRepo: async (repo, dir) => {
 				calls.git.push(`clone ${repo} ${dir}`);
 			},
+			captureBase: async () => "base-sha",
 			createFixBranch: async (_dir, branch) => {
 				calls.git.push(`branch ${branch}`);
 			},

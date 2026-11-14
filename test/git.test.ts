@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
-import { collectChanges, commitFix, createFixBranch, defaultBranch } from "../src/git.ts";
+import { captureBase, collectChanges, commitFix, createFixBranch, defaultBranch } from "../src/git.ts";
 
 const exec = promisify(execFile);
 
@@ -44,14 +44,15 @@ async function makeClone(): Promise<void> {
 describe("git plumbing", () => {
 	it("creates a fix branch and detects, commits changes", async () => {
 		await makeClone();
+		const base = await captureBase(cloneDir);
 		await createFixBranch(cloneDir, "issuepilot/issue-42-xyz");
 		await exec("node", ["-e", "require('fs').writeFileSync('src.ts', 'fixed\\n')"], { cwd: cloneDir });
 
-		const before = await collectChanges(cloneDir);
+		const before = await collectChanges(cloneDir, base);
 		expect(before.dirty).toBe(true);
 		expect(before.stat).toContain("src.ts");
 
-		const sha = await commitFix(cloneDir, 42, "guard empty input");
+		const sha = await commitFix(cloneDir, 42, "guard empty input", base);
 		expect(sha).toMatch(/^[0-9a-f]{7,}$/);
 		const log = await git(cloneDir, "log", "-1", "--pretty=%B");
 		expect(log).toContain("fix: guard empty input");
@@ -59,8 +60,24 @@ describe("git plumbing", () => {
 	});
 
 	it("reports a clean worktree as not dirty", async () => {
-		const clean = await collectChanges(cloneDir);
+		const base = await captureBase(cloneDir);
+		const clean = await collectChanges(cloneDir, base);
 		expect(clean.dirty).toBe(false);
+	});
+
+	it("treats an agent-made commit as the change instead of re-committing", async () => {
+		const base = await captureBase(cloneDir);
+		await exec("node", ["-e", "require('fs').writeFileSync('agent.ts', 'x\\n')"], { cwd: cloneDir });
+		await git(cloneDir, "add", "--all");
+		await git(cloneDir, "commit", "-m", "agent commit");
+
+		const changes = await collectChanges(cloneDir, base);
+		expect(changes.dirty).toBe(true);
+
+		const sha = await commitFix(cloneDir, 42, "guard empty input", base);
+		const log = await git(cloneDir, "log", "-1", "--pretty=%s");
+		expect(log.trim()).toBe("agent commit");
+		expect(sha).not.toBe(base);
 	});
 
 	it("reads the remote default branch", async () => {

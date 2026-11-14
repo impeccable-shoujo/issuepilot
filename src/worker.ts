@@ -8,6 +8,7 @@
 import { createFixSession } from "./agent/session.ts";
 import type { RunConfig } from "./config.ts";
 import {
+	captureBase,
 	cloneRepo,
 	collectChanges,
 	commitFix,
@@ -57,6 +58,7 @@ export interface WorkerDeps {
 	createGithubClient: (repo: string) => Pick<GitHubClient, "getIssue" | "commentOnIssue" | "openDraftPr">;
 	git: {
 		cloneRepo: typeof cloneRepo;
+		captureBase: typeof captureBase;
 		createFixBranch: typeof createFixBranch;
 		collectChanges: typeof collectChanges;
 		commitFix: typeof commitFix;
@@ -81,7 +83,7 @@ export interface WorkerResult {
 
 export const DEFAULT_DEPS: WorkerDeps = {
 	createGithubClient: (repo) => new GitHubClient(repo),
-	git: { cloneRepo, createFixBranch, collectChanges, commitFix, pushBranch, defaultBranch },
+	git: { cloneRepo, captureBase, createFixBranch, collectChanges, commitFix, pushBranch, defaultBranch },
 	createSession: createFixSession,
 	now: () => Date.now(),
 	randomId: () => Math.random().toString(36).slice(2, 8),
@@ -203,6 +205,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		const branch = `issuepilot/issue-${config.issue}-${deps.randomId()}`;
 		record.branch = branch;
 		await deps.git.createFixBranch(worktree, branch);
+		const base = await deps.git.captureBase(worktree);
 
 		const { session, dispose } = await deps.createSession({
 			cwd: worktree,
@@ -244,18 +247,18 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		}
 
 		const outcome = parseOutcome(lastAssistantText(session));
-		const changes = await deps.git.collectChanges(worktree);
+		const changes = await deps.git.collectChanges(worktree, base);
 
 		if (outcome.kind === "fixed" && changes.dirty) {
-			await deps.git.commitFix(worktree, config.issue, outcome.summary);
+			await deps.git.commitFix(worktree, config.issue, outcome.summary, base);
 			if (config.gitProtocol === "https" && !process.env.GITHUB_TOKEN) {
 				throw new Error("GITHUB_TOKEN is required to push over https; set it or use ISSUEPILOT_GIT_PROTOCOL=ssh");
 			}
 			await deps.git.pushBranch(worktree, branch, process.env.GITHUB_TOKEN ?? "", config.gitProtocol);
-			const base = await deps.git.defaultBranch(worktree);
+			const defaultBranchName = await deps.git.defaultBranch(worktree);
 			const prUrl = await client.openDraftPr({
 				branch,
-				base,
+				base: defaultBranchName,
 				title: `fix: ${issue.title} (#${config.issue})`,
 				body: prBody({ issue: config.issue, summary: outcome.summary, stat: changes.stat, runId: record.id }),
 			});
