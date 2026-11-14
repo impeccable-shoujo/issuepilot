@@ -1,0 +1,117 @@
+# IssuePilot
+
+**Issue in, fix PR out.** A GitHub issue auto-fix bot built on the
+[pi coding agent SDK](https://github.com/earendil-works/pi). Point it at a bug
+issue; it understands the issue, reproduces the bug, locates the root cause,
+applies a minimal fix, verifies it against the test suite, and opens a draft
+pull request — reporting progress on the issue along the way.
+
+```
+GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -> draft PR -> issue comments]
+```
+
+## Behavior boundaries
+
+- **Never pushes to the default branch. Never merges.** The agent commits on a
+  dedicated `issuepilot/issue-<n>-*` branch; the worker opens a **draft** PR for
+  human review.
+- **The agent cannot touch GitHub.** A tool-call safety gate blocks `git push`,
+  `gh` mutations, `sudo`, piped shell downloads, and destructive deletes; the
+  blocked commands are recorded in the run record.
+- **Budgeted.** Each run has a USD spend cap and a wall-clock cap. When either
+  is hit the session is aborted and the issue receives a comment instead of
+  silence.
+- **Fails loudly.** When the bug cannot be reproduced or verified, the bot
+  comments the concrete reason on the issue (`cannot_reproduce`,
+  `tests_failed`, ...) rather than opening a speculative PR.
+
+## Quick start
+
+Requires Node 24+, git, and the [gh CLI](https://cli.github.com/) authenticated
+(`gh auth login`) or a `GITHUB_TOKEN` with repo access.
+
+```bash
+npm install --ignore-scripts
+
+# one-shot run against a public repo
+GITHUB_TOKEN=ghp_... \
+ISSUEPILOT_MODEL=anthropic/claude-sonnet-4-5 \
+ISSUEPILOT_API_KEY=sk-... \
+npm start -- run owner/repo#42
+```
+
+Output: a draft PR URL on stdout, a run record in `runs/`, and progress
+comments on the issue.
+
+### Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ISSUEPILOT_MODEL` | pi settings default | `provider/model-id`, e.g. `anthropic/claude-sonnet-4-5` |
+| `ISSUEPILOT_API_KEY` | pi stored auth | API key for the model's provider |
+| `ISSUEPILOT_BUDGET_USD` | `0.5` | Spend cap per run; aborts the session when exceeded |
+| `ISSUEPILOT_TIMEOUT_MINUTES` | `30` | Wall-clock cap per run |
+| `ISSUEPILOT_COMMENT` | `1` (`0` disables) | Post progress comments to the issue |
+| `ISSUEPILOT_RUNS_DIR` | `runs` | Directory for run records |
+| `ISSUEPILOT_WORK_DIR` | `work` | Directory for task worktrees |
+| `GITHUB_TOKEN` | gh auth | Token for comments, push, and PR creation |
+
+CLI flags override the environment: `--model`, `--budget-usd`,
+`--timeout-minutes`, `--no-comment`.
+
+### Docker sandbox
+
+Run each task in a container with no host access:
+
+```bash
+docker build -t issuepilot .
+docker run --rm \
+  -e GITHUB_TOKEN -e ISSUEPILOT_MODEL -e ISSUEPILOT_API_KEY \
+  -v issuepilot-runs:/app/runs \
+  issuepilot run owner/repo#42
+```
+
+## Run records
+
+Every run writes one JSON file to `runs/` (gitignored): status
+(`pr_opened` / `failed` / `budget_exceeded`), failure category, phase timings,
+token usage and cost, blocked commands, and the PR link. The future
+`issuepilot eval` command will replay a benchmark set of historical issues and
+aggregate these records into a metrics report.
+
+## Architecture
+
+```
+src/
+├── cli.ts            # `issuepilot run owner/repo#42`
+├── worker.ts         # pipeline: clone -> session -> delivery; budget, events, run record
+├── config.ts         # env + flag resolution, `owner/repo#42` parsing
+├── runs.ts           # run record data layer (run writes, eval will read)
+├── git.ts            # clone/branch/commit/push plumbing (token via ephemeral http.extraheader)
+├── agent/
+│   ├── prompt.ts     # six-phase system prompt + RESULT contract
+│   └── session.ts    # AgentSession wiring: inline extensions, tool set, model runtime
+├── safety/
+│   ├── gate.ts       # pure bash-command blocklist rules
+│   └── extension.ts  # tool_call interception registered as an inline extension
+├── github/api.ts     # gh CLI wrapper: issue read, comments, draft PRs
+└── web-tools/        # vendored fetch/search tools (SSRF-guarded, size-capped)
+```
+
+Built on pi (`@earendil-works/pi-coding-agent`): the session runs the built-in
+`read`/`bash`/`edit`/`write`/`grep`/`todo` tools plus the vendored `fetch` and
+`search` web tools. The safety gate and web tools are loaded as inline
+extensions — no pi core code is modified.
+
+## Roadmap
+
+- **P2**: webhook trigger + task queue (GitHub App listens for labeled issues).
+- **P3**: eval replay harness — batch-run a benchmark set of historical fixes
+  and aggregate run records into a metrics report (PR open rate, failure mix).
+
+## Development
+
+```bash
+npm run check   # tsc --noEmit
+npm test        # vitest
+```
