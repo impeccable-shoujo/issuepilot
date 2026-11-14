@@ -16,6 +16,7 @@ const GUIDELINES = `Work rules:
 - Work inside the repository checkout that is your current working directory.
 - Maintain a todo list with the todo tool as soon as you have a plan.
 - Minimal changes only. Fix the issue; never refactor, reformat, or "improve" unrelated code.
+- Scope discipline: the issue text is your contract. If the reported problem cannot be reproduced, report CANNOT_REPRODUCE even if the repository has other failing tests or other bugs. Never fix anything the issue does not describe; report it instead.
 - Never run git push, and never touch GitHub (gh). The worker delivers the branch and opens the PR.
 - If you cannot reproduce the bug, stop and report it. Do not attempt a speculative fix.
 - If a test fails that was already failing before your change, report it instead of "fixing" it.

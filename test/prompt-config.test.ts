@@ -28,6 +28,8 @@ describe("prompt builder", () => {
 		expect(prompt).toContain("RESULT: CANNOT_REPRODUCE");
 		expect(prompt).toContain("RESULT: BLOCKED");
 		expect(prompt).toMatch(/never run git push/i);
+		expect(prompt).toContain("Scope discipline");
+		expect(prompt).toContain("Never fix anything the issue does not describe");
 	});
 });
 
