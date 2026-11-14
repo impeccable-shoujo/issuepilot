@@ -1,0 +1,22 @@
+{
+	"name": "issuepilot",
+	"version": "0.1.0",
+	"description": "GitHub issue auto-fix bot: issue in, fix PR out. Built on the pi coding agent SDK.",
+	"type": "module",
+	"private": true,
+	"bin": {
+		"issuepilot": "src/cli.ts"
+	},
+	"scripts": {
+		"check": "tsc --noEmit",
+		"test": "vitest --run"
+	},
+	"dependencies": {
+		"@earendil-works/pi-coding-agent": "1.5.0"
+	},
+	"devDependencies": {
+		"@types/node": "^24.0.0",
+		"typescript": "^5.8.0",
+		"vitest": "^3.1.0"
+	}
+}
