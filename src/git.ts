@@ -1,0 +1,76 @@
+/**
+ * Git plumbing for the worker: clone a clean copy, create the fix branch,
+ * collect the diff, commit, and push. Shell-outs to the git CLI; the push
+ * authenticates with a token via an ephemeral `-c http.extraheader` so the
+ * token never lands in URLs, config, or logs.
+ */
+
+import { execFile } from "node:child_process";
+
+export interface GitOptions {
+	/** GitHub token for push; optional for read-only operations. */
+	token: string | undefined;
+	/** Working directory for the command. */
+	cwd?: string;
+}
+
+export interface GitChange {
+	/** Whether the worktree has changes relative to the base commit. */
+	dirty: boolean;
+	/** `git diff --stat` output, for the PR body. */
+	stat: string;
+}
+
+function run(args: string[], options: GitOptions): Promise<string> {
+	return new Promise((resolve, reject) => {
+		execFile("git", args, { cwd: options.cwd, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+			if (error) {
+				reject(new Error(`git ${args[0]} failed: ${stderr.trim() || error.message}`));
+			} else {
+				resolve(stdout);
+			}
+		});
+	});
+}
+
+function pushAuthArgs(token: string): string[] {
+	const basic = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
+	return ["-c", `http.extraheader=AUTHORIZATION: basic ${basic}`];
+}
+
+/** Shallow-clone `repo` into `dir`, with enough history for a meaningful diff. */
+export async function cloneRepo(repo: string, dir: string, options: GitOptions): Promise<void> {
+	await run(["clone", "--depth=50", `https://github.com/${repo}.git`, dir], options);
+}
+
+/** Create and check out the fix branch from the remote default branch. */
+export async function createFixBranch(dir: string, branch: string): Promise<void> {
+	await run(["checkout", "-b", branch], { cwd: dir, token: undefined });
+}
+
+/** Stage everything and report whether there is anything to commit. */
+export async function collectChanges(dir: string): Promise<GitChange> {
+	await run(["add", "--all"], { cwd: dir, token: undefined });
+	const stat = await run(["diff", "--cached", "--stat"], { cwd: dir, token: undefined });
+	return { dirty: stat.trim().length > 0, stat: stat.trim() };
+}
+
+/** Commit staged changes. */
+export async function commitFix(dir: string, issue: number, summary: string): Promise<string> {
+	await run(
+		["commit", "--all", "--message", `fix: ${summary}\n\nAutomated fix by IssuePilot for #${issue}.`],
+		{ cwd: dir, token: undefined },
+	);
+	return run(["rev-parse", "--short", "HEAD"], { cwd: dir, token: undefined }).then((output) => output.trim());
+}
+
+/** Push the fix branch to origin. */
+export async function pushBranch(dir: string, branch: string, token: string): Promise<void> {
+	await run([...pushAuthArgs(token), "push", "--set-upstream", "origin", branch], { cwd: dir, token });
+}
+
+/** Read the remote default branch name. */
+export async function defaultBranch(dir: string): Promise<string> {
+	const output = await run(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd: dir, token: undefined });
+	return output.trim().replace(/^origin\//, "") || "main";
+}

@@ -1,0 +1,69 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterAll, describe, expect, it } from "vitest";
+import { collectChanges, commitFix, createFixBranch, defaultBranch } from "../src/git.ts";
+
+const exec = promisify(execFile);
+
+async function git(dir: string, ...args: string[]): Promise<string> {
+	const { stdout } = await exec("git", args, { cwd: dir });
+	return stdout;
+}
+
+async function makeOriginRepo(): Promise<string> {
+	const dir = await mkdtemp(join(tmpdir(), "issuepilot-origin-"));
+	await git(dir, "init", "--initial-branch=main");
+	await git(dir, "config", "user.email", "test@example.com");
+	await git(dir, "config", "user.name", "Test");
+	const { writeFile } = await import("node:fs/promises");
+	await writeFile(join(dir, "README.md"), "demo\n", "utf8");
+	await git(dir, "add", "README.md");
+	await git(dir, "commit", "-m", "init");
+	return dir;
+}
+
+const originDir = await makeOriginRepo();
+const workDir = await mkdtemp(join(tmpdir(), "issuepilot-work-"));
+const cloneDir = join(workDir, "clone");
+
+afterAll(async () => {
+	await rm(originDir, { recursive: true, force: true });
+	await rm(workDir, { recursive: true, force: true });
+});
+
+async function makeClone(): Promise<void> {
+	await exec("git", ["clone", originDir, cloneDir]);
+	await git(cloneDir, "config", "user.email", "test@example.com");
+	await git(cloneDir, "config", "user.name", "Test");
+	await git(cloneDir, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+}
+
+describe("git plumbing", () => {
+	it("creates a fix branch and detects, commits changes", async () => {
+		await makeClone();
+		await createFixBranch(cloneDir, "issuepilot/issue-42-xyz");
+		await exec("node", ["-e", "require('fs').writeFileSync('src.ts', 'fixed\\n')"], { cwd: cloneDir });
+
+		const before = await collectChanges(cloneDir);
+		expect(before.dirty).toBe(true);
+		expect(before.stat).toContain("src.ts");
+
+		const sha = await commitFix(cloneDir, 42, "guard empty input");
+		expect(sha).toMatch(/^[0-9a-f]{7,}$/);
+		const log = await git(cloneDir, "log", "-1", "--pretty=%B");
+		expect(log).toContain("fix: guard empty input");
+		expect(log).toContain("#42");
+	});
+
+	it("reports a clean worktree as not dirty", async () => {
+		const clean = await collectChanges(cloneDir);
+		expect(clean.dirty).toBe(false);
+	});
+
+	it("reads the remote default branch", async () => {
+		expect(await defaultBranch(cloneDir)).toBe("main");
+	});
+});

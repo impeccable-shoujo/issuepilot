@@ -1,0 +1,117 @@
+/**
+ * GitHub API access through the gh CLI: read an issue with comments, post
+ * comments, open draft PRs. The exec function is injectable so tests can run
+ * without gh or network.
+ */
+
+import { execFile } from "node:child_process";
+
+export type GhExec = (args: string[], stdin?: string) => Promise<string>;
+
+/** Real gh runner: inherits the environment (GH_TOKEN or gh auth login). */
+export function ghExec(): GhExec {
+	return (args, stdin) =>
+		new Promise((resolve, reject) => {
+			const child = execFile("gh", args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+				if (error) {
+					reject(new Error(`gh ${args[0]} failed: ${stderr.trim() || error.message}`));
+				} else {
+					resolve(stdout);
+				}
+			});
+			// `--body-file -` reads the body from stdin so bodies never appear in argv.
+			if (stdin !== undefined) child.stdin?.end(stdin);
+		});
+}
+
+export interface GhIssue {
+	number: number;
+	title: string;
+	body: string;
+	comments: Array<{ author: string; body: string }>;
+}
+
+export class GitHubClient {
+	readonly repo: string;
+	private readonly exec: GhExec;
+
+	constructor(repo: string, exec: GhExec = ghExec()) {
+		this.repo = repo;
+		this.exec = exec;
+	}
+
+	private args(...rest: string[]): string[] {
+		return ["--repo", this.repo, ...rest];
+	}
+
+	/** Fetch issue title, body, and comment bodies. */
+	async getIssue(number: number): Promise<GhIssue> {
+		const output = await this.exec(
+			this.args("issue", "view", String(number), "--json", "number,title,body,comments"),
+		);
+		const parsed = JSON.parse(output) as {
+			number: number;
+			title: string;
+			body: string | null;
+			comments: Array<{ author: { login: string }; body: string }>;
+		};
+		return {
+			number: parsed.number,
+			title: parsed.title,
+			body: parsed.body ?? "",
+			comments: parsed.comments.map((comment) => ({ author: comment.author.login, body: comment.body })),
+		};
+	}
+
+	/** Post a comment on the issue. */
+	async commentOnIssue(number: number, body: string): Promise<void> {
+		await this.exec(this.args("issue", "comment", String(number), "--body-file", "-"), body);
+	}
+
+	/** Open a draft PR from `branch` into `base`. Returns the PR URL. */
+	async openDraftPr(options: { branch: string; base: string; title: string; body: string }): Promise<string> {
+		const output = await this.exec([
+			"pr",
+			"create",
+			"--repo",
+			this.repo,
+			"--draft",
+			"--head",
+			options.branch,
+			"--base",
+			options.base,
+			"--title",
+			options.title,
+			"--body-file",
+			"-",
+			options.body,
+		]);
+		const url = output.trim().split("\n").find((line) => line.startsWith("http"));
+		if (!url) throw new Error(`gh pr create returned no URL: ${output.trim()}`);
+		return url;
+	}
+}
+
+/** Render issue comments for the system prompt. */
+export function renderComments(issue: GhIssue): string[] {
+	return issue.comments.map((comment) => `@${comment.author}: ${comment.body}`);
+}
+
+/** PR body for an automated fix. */
+export function prBody(options: { issue: number; summary: string; stat: string; runId: string }): string {
+	return [
+		`Automated fix for #${options.issue}, produced by IssuePilot (run \`${options.runId}\`).`,
+		"",
+		"## Summary",
+		options.summary,
+		"",
+		"## Changes",
+		"```",
+		options.stat,
+		"```",
+		"",
+		"Fixes #" + options.issue,
+		"",
+		"Review required: this PR is a draft and is never merged automatically.",
+	].join("\n");
+}
