@@ -104,6 +104,17 @@ Built on pi (`@earendil-works/pi-coding-agent`): the session runs the built-in
 `search` web tools. The safety gate and web tools are loaded as inline
 extensions — no pi core code is modified.
 
+## Known limitations
+
+- **Budget enforcement needs pricing data.** Spend is computed from
+  `usage.cost.total`, which providers report or the model catalog estimates.
+  Models added via a custom `models.json` overlay usually have no pricing, so
+  the budget fuse only trips for catalog-priced models.
+- **Failure discipline is model-dependent.** When an issue cannot be
+  reproduced, weaker models may still commit speculative fixes despite the
+  fail-closed reproduction gate in the prompt. Measure per-model behavior with
+  the eval harness (P3); stronger models follow the contract more reliably.
+
 ## Roadmap
 
 - **P2**: webhook trigger + task queue (GitHub App listens for labeled issues).
