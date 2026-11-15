@@ -34,6 +34,7 @@ export interface GhIssue {
 export class GitHubClient {
 	readonly repo: string;
 	private readonly exec: GhExec;
+	private login: string | undefined;
 
 	constructor(repo: string, exec: GhExec = ghExec()) {
 		this.repo = repo;
@@ -66,6 +67,19 @@ export class GitHubClient {
 	/** Post a comment on the issue. */
 	async commentOnIssue(number: number, body: string): Promise<void> {
 		await this.exec(this.args("issue", "comment", String(number), "--body-file", "-"), body);
+	}
+
+	/** Login of the authenticated bot account (cached after the first call). */
+	async selfLogin(): Promise<string> {
+		if (!this.login) {
+			this.login = (await this.exec(["api", "user", "--jq", ".login"])).trim();
+		}
+		return this.login;
+	}
+
+	/** Assign the issue to the bot account: claiming is visible in the issue UI. */
+	async assignToIssue(number: number, login: string): Promise<void> {
+		await this.exec(this.args("issue", "edit", String(number), "--add-assignee", login));
 	}
 
 	/** Open a draft PR from `branch` into `base`. Returns the PR URL. */

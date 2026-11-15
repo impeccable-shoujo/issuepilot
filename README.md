@@ -24,6 +24,8 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
 - **Fails loudly.** When the bug cannot be reproduced or verified, the bot
   comments the concrete reason on the issue (`cannot_reproduce`,
   `tests_failed`, ...) rather than opening a speculative PR.
+- **Claiming is visible.** On start the bot assigns the issue to itself and
+  posts the six-phase fix plan, so every run is observable from the issue.
 
 ## Quick start
 

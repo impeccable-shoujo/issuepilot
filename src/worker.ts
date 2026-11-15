@@ -55,7 +55,10 @@ export interface CreatedSession {
 
 export interface WorkerDeps {
 	/** GitHub client factory; injectable so tests run without gh. */
-	createGithubClient: (repo: string) => Pick<GitHubClient, "getIssue" | "commentOnIssue" | "openDraftPr">;
+	createGithubClient: (repo: string) => Pick<
+		GitHubClient,
+		"getIssue" | "commentOnIssue" | "openDraftPr" | "selfLogin" | "assignToIssue"
+	>;
 	git: {
 		cloneRepo: typeof cloneRepo;
 		captureBase: typeof captureBase;
@@ -149,6 +152,16 @@ function failureCategory(outcome: AgentOutcome): FailureCategory {
 	return "other";
 }
 
+/** The six-phase plan posted when the bot claims an issue. */
+const CLAIM_PLAN = [
+	"1. Understand the issue and the relevant code",
+	"2. Reproduce: make the reported symptom fail reliably",
+	"3. Locate the root cause",
+	"4. Apply the minimal fix",
+	"5. Verify: reproduction passes and the full suite passes",
+	"6. Deliver: push a branch and open a draft PR",
+].join("\n");
+
 /** Run the full pipeline for one issue. */
 export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEPS): Promise<WorkerResult> {
 	const client = deps.createGithubClient(config.repo);
@@ -196,7 +209,16 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		return { record, recordPath: `${config.runsDir}/${record.id}.json`, prUrl: record.prUrl };
 	};
 
-	await comment(`IssuePilot started working on this issue (run \`${record.id}\`). A draft PR or a failure report will follow.`);
+	// Claim the issue: self-assign plus a plan comment, so taking the job is visible.
+	// Assignment failure must not abort the run.
+	try {
+		await client.assignToIssue(config.issue, await client.selfLogin());
+	} catch (error) {
+		console.error(`[issuepilot] failed to self-assign issue: ${error instanceof Error ? error.message : error}`);
+	}
+	await comment(
+		`IssuePilot claimed this issue (run \`${record.id}\`).\n\nPlan:\n${CLAIM_PLAN}\n\nA draft PR or a failure report will follow in this thread.`,
+	);
 
 	const worktree = `${config.workDir}/${record.id}`;
 	try {

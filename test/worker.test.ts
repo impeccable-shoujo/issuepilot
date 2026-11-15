@@ -35,6 +35,10 @@ function makeDeps(options: {
 				body: "steps",
 				comments: [{ author: "alice", body: "dup" }],
 			}),
+			selfLogin: async () => "issuepilot-bot",
+			assignToIssue: async (_number, login) => {
+				calls.git.push(`assign ${login}`);
+			},
 			commentOnIssue: async (_number, body) => {
 				calls.comments.push(body);
 			},
@@ -89,7 +93,9 @@ describe("worker pipeline", () => {
 		expect(calls.git.some((entry) => entry.startsWith("commit #42"))).toBe(true);
 		expect(calls.git.some((entry) => entry.startsWith("push issuepilot/issue-42"))).toBe(true);
 		expect(calls.comments.length).toBe(2);
-		expect(calls.comments[0]).toContain("started working");
+		expect(calls.comments[0]).toContain("claimed this issue");
+		expect(calls.comments[0]).toContain("Plan");
+		expect(calls.git.some((entry) => entry.startsWith("assign issuepilot-bot"))).toBe(true);
 		expect(calls.comments[1]).toContain("opened draft PR");
 	});
 
