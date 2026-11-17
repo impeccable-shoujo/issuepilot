@@ -61,6 +61,16 @@ export async function createFixBranch(dir: string, branch: string): Promise<void
 	await run(["checkout", "-b", branch], { cwd: dir, token: undefined });
 }
 
+/** Check out an arbitrary commit (detached HEAD); the worktree must be clean. */
+export async function checkoutCommit(dir: string, sha: string): Promise<void> {
+	await run(["checkout", sha], { cwd: dir, token: undefined });
+}
+
+/** Check out an existing local branch by name. */
+export async function checkoutBranch(dir: string, branch: string): Promise<void> {
+	await run(["checkout", branch], { cwd: dir, token: undefined });
+}
+
 /** Stage everything and report changes relative to the base commit (covers agent-made commits). */
 export async function collectChanges(dir: string, base: string): Promise<GitChange> {
 	await run(["add", "--all"], { cwd: dir, token: undefined });

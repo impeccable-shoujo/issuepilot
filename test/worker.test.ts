@@ -27,6 +27,7 @@ function makeDeps(options: {
 	changes: { dirty: boolean; stat: string };
 	issue?: Record<string, unknown>;
 	rates?: TokenRates | undefined;
+	repro?: { ok: true; evidence: { script: string; baseRun: string; fixRun: string } } | { ok: false; reason: string };
 }) {
 	const calls: { git: string[]; comments: string[]; prs: unknown[] } = { git: [], comments: [], prs: [] };
 	const deps: WorkerDeps = {
@@ -67,6 +68,11 @@ function makeDeps(options: {
 			},
 			defaultBranch: async () => "main",
 		},
+		verifyReproduction: async () =>
+			options.repro ?? {
+				ok: true,
+				evidence: { script: ".issuepilot/repro.cjs", baseRun: "exit 1", fixRun: "exit 0" },
+			},
 		createSession: async () => ({ session: options.session, rates: options.rates, dispose: () => {} }),
 		now: () => 1_000,
 		randomId: () => "xyz",
@@ -90,6 +96,7 @@ describe("worker pipeline", () => {
 
 		expect(result.record.status).toBe("pr_opened");
 		expect(result.record.failureCategory).toBeUndefined();
+		expect(result.record.reproEvidence).toEqual({ script: ".issuepilot/repro.cjs", baseRun: "exit 1", fixRun: "exit 0" });
 		expect(result.prUrl).toBe("https://github.com/owner/repo/pull/7");
 		expect(result.record.costUsd).toBeCloseTo(0.1);
 		expect(calls.git.some((entry) => entry.startsWith("commit #42"))).toBe(true);
@@ -171,6 +178,28 @@ describe("worker pipeline", () => {
 		expect(result.record.status).toBe("failed");
 		expect(result.record.failureCategory).toBe("tests_failed");
 		expect(calls.comments.length).toBe(0);
+	});
+
+	it("rejects the delivery when the worker rerun finds no reproduction evidence", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({
+			session,
+			changes: { dirty: true, stat: " src/x.ts | 2 +" },
+			repro: { ok: false, reason: "repro script passed against the base commit — it does not reproduce the reported bug" },
+		});
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: true });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("failed");
+		expect(result.record.failureCategory).toBe("no_reproduction_evidence");
+		expect(result.record.reproEvidence).toBeUndefined();
+		expect(result.prUrl).toBeUndefined();
+		expect(calls.prs.length).toBe(0);
+		expect(calls.git.some((entry) => entry.startsWith("push"))).toBe(false);
+		expect(calls.comments.at(-1)).toContain("reproduction evidence was rejected");
+		expect(calls.comments.at(-1)).toContain("issuepilot/issue-42");
 	});
 
 	it("comments a worker error when cloning fails", async () => {

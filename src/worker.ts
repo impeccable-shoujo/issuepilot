@@ -17,6 +17,7 @@ import {
 	pushBranch,
 } from "./git.ts";
 import { GitHubClient, prBody, renderComments, type GhIssue } from "./github/api.ts";
+import { verifyReproduction, type ReproVerification } from "./repro.ts";
 import { makeRunId, writeRunRecord, type FailureCategory, type RunRecord } from "./runs.ts";
 import type { SafetyGateState } from "./safety/extension.ts";
 import { estimateCostUsd, totalTokens, UsageTracker, type TokenRates, type UsageMessage } from "./usage.ts";
@@ -63,6 +64,8 @@ export interface WorkerDeps {
 		pushBranch: typeof pushBranch;
 		defaultBranch: typeof defaultBranch;
 	};
+	/** Worker-side reproduction rerun; injectable so tests run without git or node scripts. */
+	verifyReproduction: (options: { worktree: string; base: string; branch: string }) => Promise<ReproVerification>;
 	createSession: (options: {
 		cwd: string;
 		config: RunConfig;
@@ -82,6 +85,7 @@ export interface WorkerResult {
 export const DEFAULT_DEPS: WorkerDeps = {
 	createGithubClient: (repo) => new GitHubClient(repo),
 	git: { cloneRepo, captureBase, createFixBranch, collectChanges, commitFix, pushBranch, defaultBranch },
+	verifyReproduction,
 	createSession: createFixSession,
 	now: () => Date.now(),
 	randomId: () => Math.random().toString(36).slice(2, 8),
@@ -155,6 +159,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		failureCategory: undefined,
 		outcome: "",
 		prUrl: undefined,
+		reproEvidence: undefined,
 		branch: undefined,
 		model: config.model,
 		phases: { startedAt, finishedAt: undefined },
@@ -247,6 +252,17 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 
 		if (outcome.kind === "fixed" && changes.dirty) {
 			await deps.git.commitFix(worktree, config.issue, outcome.summary, base);
+			// Evidence is enforced by rerunning the repro, not by trusting the agent:
+			// it must fail against the base commit and pass on the fix.
+			const repro = await deps.verifyReproduction({ worktree, base, branch });
+			if (!repro.ok) {
+				const result = await finish(`Reproduction evidence rejected: ${repro.reason}. No PR opened.`, "no_reproduction_evidence");
+				await comment(
+					`IssuePilot stopped: the reproduction evidence was rejected.\n\n${repro.reason}\n\nNo PR was opened. The work is on branch \`${branch}\` if a human wants to pick it up.`,
+				);
+				return result;
+			}
+			record.reproEvidence = repro.evidence;
 			if (config.gitProtocol === "https" && !process.env.GITHUB_TOKEN) {
 				throw new Error("GITHUB_TOKEN is required to push over https; set it or use ISSUEPILOT_GIT_PROTOCOL=ssh");
 			}

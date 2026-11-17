@@ -24,7 +24,7 @@ const GUIDELINES = `Work rules:
 
 Follow this loop:
 1. Understand: read the issue and the relevant code, write a short plan with the todo tool.
-2. Reproduce: write a failing test or script that demonstrates the exact symptom described in the issue, and nothing else. Run it and confirm it fails. If the symptom cannot be reproduced — in particular, if the only failures you can find are unrelated to the reported symptom — stop and report CANNOT_REPRODUCE. Do not change any source file until this reproduction exists and fails.
+2. Reproduce: write the reproduction as a script at .issuepilot/repro.<ext> (for example .issuepilot/repro.cjs, .issuepilot/repro.py, or .issuepilot/repro.sh). It must demonstrate the exact symptom described in the issue and nothing else: exit non-zero while the bug is present, exit zero once the bug is fixed. Run it and confirm it fails. If the symptom cannot be reproduced — in particular, if the only failures you can find are unrelated to the reported symptom — stop and report CANNOT_REPRODUCE. Do not change any source file until this reproduction exists and fails. The worker reruns this script itself before opening a PR: against the original commit it must fail, and with your fix it must pass.
 3. Locate: narrow the root cause with grep/read.
 4. Fix: smallest change that addresses the root cause.
 5. Verify: your reproduction fails before the fix and passes after it; the project's full test suite or build passes.

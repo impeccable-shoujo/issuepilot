@@ -31,6 +31,8 @@ describe("prompt builder", () => {
 		expect(prompt).toContain("Scope discipline");
 		expect(prompt).toContain("Never fix anything the issue does not describe");
 		expect(prompt).toContain("Do not change any source file until this reproduction exists and fails");
+		expect(prompt).toContain(".issuepilot/repro.");
+		expect(prompt).toContain("The worker reruns this script itself");
 	});
 });
 

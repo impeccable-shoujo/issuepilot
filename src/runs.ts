@@ -7,7 +7,23 @@ import { mkdir, writeFile } from "node:fs/promises";
 
 export type RunStatus = "pr_opened" | "failed" | "budget_exceeded";
 
-export type FailureCategory = "cannot_reproduce" | "tests_failed" | "gate_blocked" | "budget" | "other";
+export type FailureCategory =
+	| "cannot_reproduce"
+	| "no_reproduction_evidence"
+	| "tests_failed"
+	| "gate_blocked"
+	| "budget"
+	| "other";
+
+/** Worker-rerun proof that the repro script fails at base and passes at the fix. */
+export interface ReproEvidence {
+	/** Repo-relative path of the repro script. */
+	script: string;
+	/** Exit code and output tail of the run against the base commit (must fail). */
+	baseRun: string;
+	/** Exit code and output tail of the run against the fix (must pass). */
+	fixRun: string;
+}
 
 export interface PhaseTiming {
 	/** Epoch milliseconds when the agent run started. */
@@ -28,6 +44,8 @@ export interface RunRecord {
 	outcome: string;
 	/** URL of the opened draft PR, when status is pr_opened. */
 	prUrl: string | undefined;
+	/** Reproduction evidence from the worker's rerun, when the fix was delivered. */
+	reproEvidence: ReproEvidence | undefined;
 	/** Branch the fix was pushed to. */
 	branch: string | undefined;
 	model: string | undefined;
