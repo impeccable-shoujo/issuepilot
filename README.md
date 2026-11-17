@@ -61,6 +61,7 @@ comments on the issue.
 | `ISSUEPILOT_COMMENT` | `1` (`0` disables) | Post progress comments to the issue |
 | `ISSUEPILOT_RUNS_DIR` | `runs` | Directory for run records |
 | `ISSUEPILOT_WORK_DIR` | `work` | Directory for task worktrees |
+| `ISSUEPILOT_CLEANUP_WORKTREES` | `1` (`0` keeps them) | Remove worktrees of successful and budget-aborted runs; failed runs always keep theirs for inspection |
 | `ISSUEPILOT_GIT_PROTOCOL` | `https` (`ssh` uses local keys) | Transport for clone and push |
 | `ISSUEPILOT_GITHUB_TOKEN` | `GITHUB_TOKEN` | Worker-held GitHub token for comments, push, and PR creation; scrubbed from the agent environment |
 

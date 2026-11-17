@@ -5,6 +5,8 @@
  * branch, never merges.
  */
 
+import { rm } from "node:fs/promises";
+
 import { createFixSession } from "./agent/session.ts";
 import type { RunConfig } from "./config.ts";
 import {
@@ -66,6 +68,8 @@ export interface WorkerDeps {
 	};
 	/** Worker-side reproduction rerun; injectable so tests run without git or node scripts. */
 	verifyReproduction: (options: { worktree: string; base: string; branch: string }) => Promise<ReproVerification>;
+	/** Worktree removal; injectable so tests can assert cleanup without touching the filesystem. */
+	removeWorktree: (path: string) => Promise<void>;
 	createSession: (options: {
 		cwd: string;
 		config: RunConfig;
@@ -86,6 +90,7 @@ export const DEFAULT_DEPS: WorkerDeps = {
 	createGithubClient: (repo, token) => new GitHubClient(repo, ghExec(token)),
 	git: { cloneRepo, captureBase, createFixBranch, collectChanges, commitFix, pushBranch, defaultBranch },
 	verifyReproduction,
+	removeWorktree: (path) => rm(path, { recursive: true, force: true }),
 	createSession: createFixSession,
 	now: () => Date.now(),
 	randomId: () => Math.random().toString(36).slice(2, 8),
@@ -333,5 +338,12 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		return result;
 	} finally {
 		created?.dispose();
+		// Failed runs keep their worktree for a human to pick up; successful and
+		// budget-aborted runs clean up when configured.
+		if (config.cleanupWorktrees && record.status !== "failed") {
+			await deps.removeWorktree(worktree).catch((error: unknown) => {
+				console.error(`[issuepilot] failed to remove worktree: ${error instanceof Error ? error.message : error}`);
+			});
+		}
 	}
 }

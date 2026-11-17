@@ -26,6 +26,8 @@ Environment:
   ISSUEPILOT_BUDGET_TOKENS    token cap per run when the model has no pricing (default 100000)
   ISSUEPILOT_GITHUB_TOKEN     GitHub token for the worker (GITHUB_TOKEN also works; it is
                               scrubbed from the agent environment either way)
+  ISSUEPILOT_CLEANUP_WORKTREES  set to 0 to keep worktrees of successful and
+                              budget-aborted runs (failed runs always keep theirs)
   ISSUEPILOT_TIMEOUT_MINUTES  wall-clock cap per run (default 30)
   ISSUEPILOT_GIT_PROTOCOL     https (default) or ssh, for clone and push
   GITHUB_TOKEN                token used for issue comments, push, and PR creation`;

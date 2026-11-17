@@ -29,11 +29,12 @@ function makeDeps(options: {
 	rates?: TokenRates | undefined;
 	repro?: { ok: true; evidence: { script: string; baseRun: string; fixRun: string } } | { ok: false; reason: string };
 }) {
-	const calls: { git: string[]; comments: string[]; prs: unknown[]; tokens: string[] } = {
+	const calls: { git: string[]; comments: string[]; prs: unknown[]; tokens: string[]; removed: string[] } = {
 		git: [],
 		comments: [],
 		prs: [],
 		tokens: [],
+		removed: [],
 	};
 	const deps: WorkerDeps = {
 		createGithubClient: (_repo, token) => {
@@ -81,6 +82,9 @@ function makeDeps(options: {
 				ok: true,
 				evidence: { script: ".issuepilot/repro.cjs", baseRun: "exit 1", fixRun: "exit 0" },
 			},
+		removeWorktree: async (path) => {
+			calls.removed.push(path);
+		},
 		createSession: async () => ({ session: options.session, rates: options.rates, dispose: () => {} }),
 		now: () => 1_000,
 		randomId: () => "xyz",
@@ -239,6 +243,37 @@ describe("worker pipeline", () => {
 		expect(process.env.GITHUB_TOKEN).toBeUndefined();
 		expect(process.env.ISSUEPILOT_GITHUB_TOKEN).toBeUndefined();
 		expect(process.env.GH_TOKEN).toBeUndefined();
+	});
+
+	it("cleans up the worktree on success and budget abort, keeps it on failure", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+
+		const successSession = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
+		const success = makeDeps({ session: successSession, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const successResult = await runIssue(config, success.deps);
+		expect(successResult.record.status).toBe("pr_opened");
+		expect(success.calls.removed).toEqual([`work/${successResult.record.id}`]);
+
+		const budgetSession = fakeSession([assistantMessage("mid-work")]);
+		const budget = makeDeps({ session: budgetSession, changes: { dirty: false, stat: "" } });
+		budget.deps.git.cloneRepo = async () => {
+			throw new Error("network down");
+		};
+		const failureResult = await runIssue(config, budget.deps);
+		expect(failureResult.record.status).toBe("failed");
+		expect(budget.calls.removed).toEqual([]);
+
+		const abortedSession = fakeSession([assistantMessage("mid-work")]);
+		const aborted = makeDeps({ session: abortedSession, changes: { dirty: false, stat: "" }, rates: undefined });
+		const abortedConfig = resolveConfig({ repo: "owner/repo", issue: 42, budgetTokens: 50, comment: false });
+		abortedSession.subscribe = (fn: (event: unknown) => void) => {
+			fn(undefined);
+			return () => {};
+		};
+		const abortedResult = await runIssue(abortedConfig, aborted.deps);
+		expect(abortedResult.record.status).toBe("budget_exceeded");
+		expect(aborted.calls.removed.length).toBe(1);
 	});
 
 	it("comments a worker error when cloning fails", async () => {

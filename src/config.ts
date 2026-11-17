@@ -25,6 +25,8 @@ export interface RunConfig {
 	runsDir: string;
 	/** Directory for task worktrees. */
 	workDir: string;
+	/** Remove the worktree when a run succeeds or hits a budget cap; failed runs always keep it for inspection. */
+	cleanupWorktrees: boolean;
 	/** Transport for GitHub git operations: https (token) or ssh (local agent keys). */
 	gitProtocol: "https" | "ssh";
 	/** Post progress comments to the issue. */
@@ -59,6 +61,7 @@ export function resolveConfig(options: {
 	budgetUsd?: number;
 	budgetTokens?: number;
 	timeoutMinutes?: number;
+	cleanupWorktrees?: boolean;
 	comment?: boolean;
 }): RunConfig {
 	return {
@@ -74,6 +77,7 @@ export function resolveConfig(options: {
 		timeoutMinutes: options.timeoutMinutes ?? envNumber(process.env.ISSUEPILOT_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES),
 		runsDir: process.env.ISSUEPILOT_RUNS_DIR ?? "runs",
 		workDir: process.env.ISSUEPILOT_WORK_DIR ?? "work",
+		cleanupWorktrees: options.cleanupWorktrees ?? process.env.ISSUEPILOT_CLEANUP_WORKTREES !== "0",
 		gitProtocol: process.env.ISSUEPILOT_GIT_PROTOCOL === "ssh" ? "ssh" : "https",
 		comment: options.comment ?? process.env.ISSUEPILOT_COMMENT !== "0",
 	};
