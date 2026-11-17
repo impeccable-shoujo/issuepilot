@@ -111,6 +111,7 @@ describe("worker pipeline", () => {
 
 		expect(result.record.status).toBe("pr_opened");
 		expect(result.record.failureCategory).toBeUndefined();
+		expect(result.record.baseCommit).toBe("base-sha");
 		expect(result.record.reproEvidence).toEqual({ script: ".issuepilot/repro.cjs", baseRun: "exit 1", fixRun: "exit 0" });
 		expect(result.prUrl).toBe("https://github.com/owner/repo/pull/7");
 		expect(result.record.costUsd).toBeCloseTo(0.1);
@@ -206,6 +207,24 @@ describe("worker pipeline", () => {
 		const preExisting = fakeSession([assistantMessage("RESULT: BLOCKED pre-existing failure in the build script")]);
 		const preExistingResult = await runIssue(config, makeDeps({ session: preExisting, changes: { dirty: false, stat: "" } }).deps);
 		expect(preExistingResult.record.failureCategory).toBe("pre_existing_failure");
+	});
+
+	it("rejects the delivery when the diff guard trips", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("RESULT: FIXED huge rework")]);
+		const lines = " src/x.ts | 160 " + "+".repeat(10);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: `${lines}\n 1 file changed, 160 insertions(+)` } });
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: true });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("failed");
+		expect(result.record.failureCategory).toBe("diff_too_large");
+		expect(result.record.reproEvidence).toBeUndefined();
+		expect(calls.prs.length).toBe(0);
+		expect(calls.git.some((entry) => entry.startsWith("push"))).toBe(false);
+		expect(calls.comments.at(-1)).toContain("too large for a mechanical fix");
+		expect(calls.comments.at(-1)).toContain("issuepilot/issue-42");
 	});
 
 	it("rejects the delivery when the worker rerun finds no reproduction evidence", async () => {

@@ -28,6 +28,9 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
 - **Fails loudly.** When the bug cannot be reproduced or verified, the bot
   comments the concrete reason on the issue (`cannot_reproduce`,
   `tests_failed`, ...) rather than opening a speculative PR.
+- **Keeps diffs reviewable.** Before any push the worker caps the change
+  surface at 150 lines and 5 files; anything bigger is rejected as
+  `diff_too_large` and handed back to a human with the worktree preserved.
 - **Claiming is visible.** On start the bot assigns the issue to itself and
   posts the six-phase fix plan, so every run is observable from the issue.
 
@@ -84,9 +87,10 @@ docker run --rm \
 
 Every run writes one JSON file to `runs/` (gitignored): status
 (`pr_opened` / `failed` / `budget_exceeded`), failure category, phase timings,
-token usage and cost, blocked commands, and the PR link. The future
-`issuepilot eval` command will replay a benchmark set of historical issues and
-aggregate these records into a metrics report.
+token usage and cost, blocked commands, the PR link, the worker-rerun
+reproduction evidence, and `baseCommit` — the commit the clone started from,
+which the future `issuepilot eval` command uses as the replay baseline for
+historical issues.
 
 ## Architecture
 
@@ -96,6 +100,7 @@ src/
 ├── worker.ts         # pipeline: clone -> session -> delivery; budget, events, run record
 ├── config.ts         # env + flag resolution, `owner/repo#42` parsing
 ├── runs.ts           # run record data layer (run writes, eval will read)
+├── diffguard.ts      # change-surface caps (150 lines / 5 files) before push
 ├── git.ts            # clone/branch/commit/push plumbing (token via ephemeral http.extraheader)
 ├── agent/
 │   ├── prompt.ts     # six-phase system prompt + RESULT contract

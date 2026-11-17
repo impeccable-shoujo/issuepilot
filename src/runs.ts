@@ -56,11 +56,13 @@ export interface RunRecord {
 	prUrl: string | undefined;
 	/** Reproduction evidence from the worker's rerun, when the fix was delivered. */
 	reproEvidence: ReproEvidence | undefined;
+	/** Commit the clone started from; the eval replay baseline (fix commit's parent). */
+	baseCommit: string | undefined;
 	/** Branch the fix was pushed to. */
 	branch: string | undefined;
 	model: string | undefined;
 	phases: PhaseTiming;
-	/** Total spend in USD as reported by the provider/catalog. */
+	/** Spend in USD: worker-computed from catalog rates when available, else the provider-reported sum. */
 	costUsd: number;
 	/** Cumulative token usage. */
 	tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };

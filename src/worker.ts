@@ -9,6 +9,7 @@ import { rm } from "node:fs/promises";
 
 import { createFixSession } from "./agent/session.ts";
 import type { RunConfig } from "./config.ts";
+import { checkDiffSurface } from "./diffguard.ts";
 import {
 	captureBase,
 	cloneRepo,
@@ -189,6 +190,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		outcome: "",
 		prUrl: undefined,
 		reproEvidence: undefined,
+		baseCommit: undefined,
 		branch: undefined,
 		model: config.model,
 		phases: { startedAt, finishedAt: undefined },
@@ -232,6 +234,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		record.branch = branch;
 		await deps.git.createFixBranch(worktree, branch);
 		const base = await deps.git.captureBase(worktree);
+		record.baseCommit = base;
 
 		const { session, dispose, rates } = await deps.createSession({
 			cwd: worktree,
@@ -283,6 +286,16 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 
 		if (outcome.kind === "fixed" && changes.dirty) {
 			await deps.git.commitFix(worktree, config.issue, outcome.summary, base);
+			// Change-surface guard: a fix too large to review is a design problem,
+			// not a mechanical repair.
+			const surface = checkDiffSurface(changes.stat);
+			if (!surface.ok) {
+				const result = await finish(`Diff guard rejected: ${surface.reason}. No PR opened.`, "diff_too_large");
+				await comment(
+					`IssuePilot stopped: the change surface is too large for a mechanical fix (${surface.reason}). A human needs to design the approach.\n\nNo PR was opened. The work is on branch \`${branch}\` if a human wants to pick it up.`,
+				);
+				return result;
+			}
 			// Evidence is enforced by rerunning the repro, not by trusting the agent:
 			// it must fail against the base commit and pass on the fix.
 			const repro = await deps.verifyReproduction({ worktree, base, branch });
