@@ -33,6 +33,8 @@ describe("prompt builder", () => {
 		expect(prompt).toContain("Do not change any source file until this reproduction exists and fails");
 		expect(prompt).toContain(".issuepilot/repro.");
 		expect(prompt).toContain("The worker reruns this script itself");
+		// Todo threshold aligned with the product doc (v2 §4): >=3 tasks.
+		expect(prompt).toContain("at least 3 tasks");
 	});
 });
 

@@ -14,7 +14,7 @@ export interface IssueInput {
 
 const GUIDELINES = `Work rules:
 - Work inside the repository checkout that is your current working directory.
-- Maintain a todo list with the todo tool as soon as you have a plan.
+- Maintain a todo list with the todo tool once the plan has at least 3 tasks; do not create one for trivial fixes.
 - Minimal changes only. Fix the issue; never refactor, reformat, or "improve" unrelated code.
 - Scope discipline: the issue text is your contract. Never fix anything the issue does not describe, no matter how broken you find the rest of the repository; report it in your final message instead.
 - Never run git push, and never touch GitHub (gh). The worker delivers the branch and opens the PR.
