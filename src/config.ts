@@ -9,6 +9,8 @@ export interface RunConfig {
 	model: string | undefined;
 	/** API key for the model's provider, passed to ModelRuntime. */
 	apiKey: string | undefined;
+	/** GitHub token for worker-side GitHub and git access; never passed to the agent environment. */
+	githubToken: string | undefined;
 	/** Path to a models.json overlay defining custom providers/models. */
 	modelsFile: string | undefined;
 	/** Reasoning effort for the model, when the model supports thinking. */
@@ -64,6 +66,7 @@ export function resolveConfig(options: {
 		issue: options.issue,
 		model: options.model ?? process.env.ISSUEPILOT_MODEL,
 		apiKey: process.env.ISSUEPILOT_API_KEY,
+		githubToken: process.env.ISSUEPILOT_GITHUB_TOKEN ?? process.env.GITHUB_TOKEN,
 		modelsFile: process.env.ISSUEPILOT_MODELS_FILE,
 		thinkingLevel: parseThinkingLevel(process.env.ISSUEPILOT_THINKING),
 		budgetUsd: options.budgetUsd ?? envNumber(process.env.ISSUEPILOT_BUDGET_USD, DEFAULT_BUDGET_USD),

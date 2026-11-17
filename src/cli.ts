@@ -24,6 +24,8 @@ Environment:
   ISSUEPILOT_THINKING         reasoning effort: minimal | low | medium | high
   ISSUEPILOT_BUDGET_USD       spend cap per run for priced models (default 0.5)
   ISSUEPILOT_BUDGET_TOKENS    token cap per run when the model has no pricing (default 100000)
+  ISSUEPILOT_GITHUB_TOKEN     GitHub token for the worker (GITHUB_TOKEN also works; it is
+                              scrubbed from the agent environment either way)
   ISSUEPILOT_TIMEOUT_MINUTES  wall-clock cap per run (default 30)
   ISSUEPILOT_GIT_PROTOCOL     https (default) or ssh, for clone and push
   GITHUB_TOKEN                token used for issue comments, push, and PR creation`;

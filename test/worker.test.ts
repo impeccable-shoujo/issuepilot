@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { parseOutcome, type WorkerDeps, type WorkerMessage, type WorkerSession } from "../src/worker.ts";
 import { resolveConfig } from "../src/config.ts";
 import type { SafetyGateState } from "../src/safety/extension.ts";
@@ -29,9 +29,16 @@ function makeDeps(options: {
 	rates?: TokenRates | undefined;
 	repro?: { ok: true; evidence: { script: string; baseRun: string; fixRun: string } } | { ok: false; reason: string };
 }) {
-	const calls: { git: string[]; comments: string[]; prs: unknown[] } = { git: [], comments: [], prs: [] };
+	const calls: { git: string[]; comments: string[]; prs: unknown[]; tokens: string[] } = {
+		git: [],
+		comments: [],
+		prs: [],
+		tokens: [],
+	};
 	const deps: WorkerDeps = {
-		createGithubClient: () => ({
+		createGithubClient: (_repo, token) => {
+			calls.tokens.push(token ?? "none");
+			return {
 			getIssue: async () => ({
 				number: 42,
 				title: "Crash on empty input",
@@ -49,7 +56,8 @@ function makeDeps(options: {
 				calls.prs.push(input);
 				return "https://github.com/owner/repo/pull/7";
 			},
-		}),
+			};
+		},
 		git: {
 			cloneRepo: async (repo, dir) => {
 				calls.git.push(`clone ${repo} ${dir}`);
@@ -82,8 +90,11 @@ function makeDeps(options: {
 
 const gateState: SafetyGateState = { blocked: [] };
 
-// The delivery path requires a token to push; tests only assert the calls were made.
-process.env.GITHUB_TOKEN = process.env.GITHUB_TOKEN ?? "test-token";
+// The delivery path requires a token to push; runIssue scrubs it from the
+// environment, so each test re-arms it before resolveConfig reads it.
+beforeEach(() => {
+	process.env.GITHUB_TOKEN = "test-token";
+});
 
 describe("worker pipeline", () => {
 	it("opens a draft PR and comments when the agent reports FIXED with changes", async () => {
@@ -200,6 +211,21 @@ describe("worker pipeline", () => {
 		expect(calls.git.some((entry) => entry.startsWith("push"))).toBe(false);
 		expect(calls.comments.at(-1)).toContain("reproduction evidence was rejected");
 		expect(calls.comments.at(-1)).toContain("issuepilot/issue-42");
+	});
+
+	it("holds the GitHub token in the worker and scrubs it from the agent environment", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		process.env.GITHUB_TOKEN = "worker-secret";
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+
+		await runIssue(config, deps);
+
+		expect(calls.tokens).toEqual(["worker-secret"]);
+		expect(process.env.GITHUB_TOKEN).toBeUndefined();
+		expect(process.env.ISSUEPILOT_GITHUB_TOKEN).toBeUndefined();
+		expect(process.env.GH_TOKEN).toBeUndefined();
 	});
 
 	it("comments a worker error when cloning fails", async () => {

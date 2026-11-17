@@ -17,7 +17,9 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
   human review.
 - **The agent cannot touch GitHub.** A tool-call safety gate blocks `git push`,
   `gh` mutations, `sudo`, piped shell downloads, and destructive deletes; the
-  blocked commands are recorded in the run record.
+  blocked commands are recorded in the run record. The worker's GitHub token
+  never enters the agent environment: it is scrubbed from the process before
+  the session starts and injected per gh call.
 - **Budgeted.** Each run has a spend cap and a wall-clock cap. Spend is computed
   by the worker from token usage and catalog rates; models without pricing fall
   back to a raw token cap. When either cap is hit the session is aborted and
@@ -59,7 +61,7 @@ comments on the issue.
 | `ISSUEPILOT_RUNS_DIR` | `runs` | Directory for run records |
 | `ISSUEPILOT_WORK_DIR` | `work` | Directory for task worktrees |
 | `ISSUEPILOT_GIT_PROTOCOL` | `https` (`ssh` uses local keys) | Transport for clone and push |
-| `GITHUB_TOKEN` | gh auth | Token for comments, push, and PR creation |
+| `ISSUEPILOT_GITHUB_TOKEN` | `GITHUB_TOKEN` | Worker-held GitHub token for comments, push, and PR creation; scrubbed from the agent environment |
 
 CLI flags override the environment: `--model`, `--budget-usd`,
 `--timeout-minutes`, `--no-comment`.

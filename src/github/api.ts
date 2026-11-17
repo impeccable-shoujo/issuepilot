@@ -8,11 +8,16 @@ import { execFile } from "node:child_process";
 
 export type GhExec = (args: string[], stdin?: string) => Promise<string>;
 
-/** Real gh runner: inherits the environment (GH_TOKEN or gh auth login). */
-export function ghExec(): GhExec {
+/**
+ * Real gh runner: inherits the environment, plus the worker's GitHub token as
+ * GH_TOKEN per call when given — the token is injected per child process, so
+ * it never needs to live in the shared environment the agent sees.
+ */
+export function ghExec(token?: string): GhExec {
 	return (args, stdin) =>
 		new Promise((resolve, reject) => {
-			const child = execFile("gh", args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+			const env = token ? { ...process.env, GH_TOKEN: token } : undefined;
+			const child = execFile("gh", args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true, env }, (error, stdout, stderr) => {
 				if (error) {
 					reject(new Error(`gh ${args[0]} failed: ${stderr.trim() || error.message}`));
 				} else {

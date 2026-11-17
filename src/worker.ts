@@ -16,7 +16,7 @@ import {
 	defaultBranch,
 	pushBranch,
 } from "./git.ts";
-import { GitHubClient, prBody, renderComments, type GhIssue } from "./github/api.ts";
+import { GitHubClient, ghExec, prBody, renderComments, type GhIssue } from "./github/api.ts";
 import { verifyReproduction, type ReproVerification } from "./repro.ts";
 import { makeRunId, writeRunRecord, type FailureCategory, type RunRecord } from "./runs.ts";
 import type { SafetyGateState } from "./safety/extension.ts";
@@ -50,8 +50,8 @@ export interface CreatedSession {
 }
 
 export interface WorkerDeps {
-	/** GitHub client factory; injectable so tests run without gh. */
-	createGithubClient: (repo: string) => Pick<
+	/** GitHub client factory; injectable so tests run without gh. The token is held by the worker only. */
+	createGithubClient: (repo: string, token: string | undefined) => Pick<
 		GitHubClient,
 		"getIssue" | "commentOnIssue" | "openDraftPr" | "selfLogin" | "assignToIssue"
 	>;
@@ -83,7 +83,7 @@ export interface WorkerResult {
 }
 
 export const DEFAULT_DEPS: WorkerDeps = {
-	createGithubClient: (repo) => new GitHubClient(repo),
+	createGithubClient: (repo, token) => new GitHubClient(repo, ghExec(token)),
 	git: { cloneRepo, captureBase, createFixBranch, collectChanges, commitFix, pushBranch, defaultBranch },
 	verifyReproduction,
 	createSession: createFixSession,
@@ -131,9 +131,22 @@ const CLAIM_PLAN = [
 	"6. Deliver: push a branch and open a draft PR",
 ].join("\n");
 
+/**
+ * Remove worker-held GitHub credentials from the process environment. The
+ * agent session shares this process — its bash tool and fetch tool see the
+ * environment, so the token must not be in it. Callers keep their copy in
+ * config (resolved before this runs).
+ */
+export function scrubGitHubCredentials(): void {
+	for (const name of ["GITHUB_TOKEN", "ISSUEPILOT_GITHUB_TOKEN", "GH_TOKEN"]) {
+		delete process.env[name];
+	}
+}
+
 /** Run the full pipeline for one issue. */
 export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEPS): Promise<WorkerResult> {
-	const client = deps.createGithubClient(config.repo);
+	scrubGitHubCredentials();
+	const client = deps.createGithubClient(config.repo, config.githubToken);
 	const runId = makeRunId(new Date(), config.issue);
 	const gateState: SafetyGateState = { blocked: [] };
 	const startedAt = deps.now();
@@ -196,7 +209,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 	const worktree = `${config.workDir}/${record.id}`;
 	try {
 		const issue = await client.getIssue(config.issue);
-		await deps.git.cloneRepo(config.repo, worktree, { token: process.env.GITHUB_TOKEN, protocol: config.gitProtocol });
+		await deps.git.cloneRepo(config.repo, worktree, { token: config.githubToken, protocol: config.gitProtocol });
 		const branch = `issuepilot/issue-${config.issue}-${deps.randomId()}`;
 		record.branch = branch;
 		await deps.git.createFixBranch(worktree, branch);
@@ -263,10 +276,10 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 				return result;
 			}
 			record.reproEvidence = repro.evidence;
-			if (config.gitProtocol === "https" && !process.env.GITHUB_TOKEN) {
+			if (config.gitProtocol === "https" && !config.githubToken) {
 				throw new Error("GITHUB_TOKEN is required to push over https; set it or use ISSUEPILOT_GIT_PROTOCOL=ssh");
 			}
-			await deps.git.pushBranch(worktree, branch, process.env.GITHUB_TOKEN ?? "", config.gitProtocol);
+			await deps.git.pushBranch(worktree, branch, config.githubToken ?? "", config.gitProtocol);
 			const defaultBranchName = await deps.git.defaultBranch(worktree);
 			const prUrl = await client.openDraftPr({
 				branch,

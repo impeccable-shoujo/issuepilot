@@ -76,6 +76,9 @@ export async function createFixSession(options: {
 	if (model && config.apiKey) {
 		await modelRuntime.setRuntimeApiKey(model.provider, config.apiKey);
 	}
+	// The agent's bash tool inherits this process environment; the worker's
+	// API key has been handed to the runtime, so it must not stay visible.
+	delete process.env.ISSUEPILOT_API_KEY;
 	const settingsManager = SettingsManager.inMemory({
 		compaction: { enabled: true },
 		retry: { enabled: true, maxRetries: 2 },
