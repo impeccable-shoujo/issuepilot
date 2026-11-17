@@ -89,13 +89,25 @@ export async function commitFix(dir: string, issue: number, summary: string, bas
 	return run(["rev-parse", "--short", "HEAD"], { cwd: dir, token: undefined }).then((output) => output.trim());
 }
 
-/** Push the fix branch to origin. https uses a token header; ssh uses the local agent. */
+/** Branch namespace owned by the bot; force-pushes are confined to it. */
+const ISSUEPILOT_BRANCH_PREFIX = "issuepilot/issue-";
+
+/**
+ * Push the fix branch to origin. The bot's own branch (`issuepilot/issue-<n>`)
+ * is deterministic across reruns, so it is force-updated; the remote branch —
+ * and any open PR on it — reflects the latest run instead of piling up dead
+ * branches. Other branch names are never force-pushed. https uses a token
+ * header; ssh uses the local agent.
+ */
 export async function pushBranch(dir: string, branch: string, token: string, protocol: "https" | "ssh" = "https"): Promise<void> {
+	const pushArgs = branch.startsWith(ISSUEPILOT_BRANCH_PREFIX)
+		? ["push", "--force", "--set-upstream", "origin", branch]
+		: ["push", "--set-upstream", "origin", branch];
 	if (protocol === "ssh") {
-		await run(["push", "--set-upstream", "origin", branch], { cwd: dir, token: undefined });
+		await run(pushArgs, { cwd: dir, token: undefined });
 		return;
 	}
-	await run([...pushAuthArgs(token), "push", "--set-upstream", "origin", branch], { cwd: dir, token });
+	await run([...pushAuthArgs(token), ...pushArgs], { cwd: dir, token });
 }
 
 /** Read the remote default branch name. */

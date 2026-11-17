@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
-import { captureBase, collectChanges, commitFix, createFixBranch, defaultBranch } from "../src/git.ts";
+import { captureBase, collectChanges, commitFix, createFixBranch, defaultBranch, pushBranch } from "../src/git.ts";
 
 const exec = promisify(execFile);
 
@@ -82,5 +82,36 @@ describe("git plumbing", () => {
 
 	it("reads the remote default branch", async () => {
 		expect(await defaultBranch(cloneDir)).toBe("main");
+	});
+
+	it("force-updates the bot's own branch on rerun but never other branches", async () => {
+		await createFixBranch(cloneDir, "issuepilot/issue-7");
+		await exec("node", ["-e", "require('fs').writeFileSync('own.txt', 'one\\n')"], { cwd: cloneDir });
+		await git(cloneDir, "add", "--all");
+		await git(cloneDir, "commit", "-m", "one");
+		await pushBranch(cloneDir, "issuepilot/issue-7", "token", "https");
+		const remoteOne = (await git(originDir, "rev-parse", "issuepilot/issue-7")).trim();
+
+		await exec("node", ["-e", "require('fs').writeFileSync('own.txt', 'two\\n')"], { cwd: cloneDir });
+		await git(cloneDir, "add", "--all");
+		await git(cloneDir, "commit", "-m", "two");
+		await pushBranch(cloneDir, "issuepilot/issue-7", "token", "https");
+		const remoteTwo = (await git(originDir, "rev-parse", "issuepilot/issue-7")).trim();
+		const localHead = (await git(cloneDir, "rev-parse", "HEAD")).trim();
+
+		expect(remoteOne).not.toBe(remoteTwo);
+		expect(remoteTwo).toBe(localHead);
+
+		// A branch outside the bot's namespace is plain-pushed: rewriting it and
+		// pushing again must be rejected rather than rewriting the remote.
+		await createFixBranch(cloneDir, "someone-elses-branch");
+		await exec("node", ["-e", "require('fs').writeFileSync('other.txt', 'one\\n')"], { cwd: cloneDir });
+		await git(cloneDir, "add", "--all");
+		await git(cloneDir, "commit", "-m", "other one");
+		await pushBranch(cloneDir, "someone-elses-branch", "token", "https");
+		await exec("node", ["-e", "require('fs').writeFileSync('other.txt', 'two\\n')"], { cwd: cloneDir });
+		await git(cloneDir, "add", "--all");
+		await git(cloneDir, "commit", "--amend", "--message", "other rewritten");
+		await expect(pushBranch(cloneDir, "someone-elses-branch", "token", "https")).rejects.toThrow(/failed to push some refs/);
 	});
 });

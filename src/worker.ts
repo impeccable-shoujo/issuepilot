@@ -221,7 +221,9 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 	try {
 		const issue = await client.getIssue(config.issue);
 		await deps.git.cloneRepo(config.repo, worktree, { token: config.githubToken, protocol: config.gitProtocol });
-		const branch = `issuepilot/issue-${config.issue}-${deps.randomId()}`;
+		// Deterministic branch name: a rerun force-updates the same remote
+		// branch (and its open PR) instead of leaving dead branches behind.
+		const branch = `issuepilot/issue-${config.issue}`;
 		record.branch = branch;
 		await deps.git.createFixBranch(worktree, branch);
 		const base = await deps.git.captureBase(worktree);

@@ -13,8 +13,9 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
 ## Behavior boundaries
 
 - **Never pushes to the default branch. Never merges.** The agent commits on a
-  dedicated `issuepilot/issue-<n>-*` branch; the worker opens a **draft** PR for
-  human review.
+  dedicated `issuepilot/issue-<n>` branch (one branch per issue: reruns
+  force-push the same branch, and any open PR updates in place); the worker
+  opens a **draft** PR for human review.
 - **The agent cannot touch GitHub.** A tool-call safety gate blocks `git push`,
   `gh` mutations, `sudo`, piped shell downloads, and destructive deletes; the
   blocked commands are recorded in the run record. The worker's GitHub token
