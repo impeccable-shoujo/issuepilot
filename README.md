@@ -18,9 +18,10 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
 - **The agent cannot touch GitHub.** A tool-call safety gate blocks `git push`,
   `gh` mutations, `sudo`, piped shell downloads, and destructive deletes; the
   blocked commands are recorded in the run record.
-- **Budgeted.** Each run has a USD spend cap and a wall-clock cap. When either
-  is hit the session is aborted and the issue receives a comment instead of
-  silence.
+- **Budgeted.** Each run has a spend cap and a wall-clock cap. Spend is computed
+  by the worker from token usage and catalog rates; models without pricing fall
+  back to a raw token cap. When either cap is hit the session is aborted and
+  the issue receives a comment instead of silence.
 - **Fails loudly.** When the bug cannot be reproduced or verified, the bot
   comments the concrete reason on the issue (`cannot_reproduce`,
   `tests_failed`, ...) rather than opening a speculative PR.
@@ -51,7 +52,8 @@ comments on the issue.
 |---|---|---|
 | `ISSUEPILOT_MODEL` | pi settings default | `provider/model-id`, e.g. `anthropic/claude-sonnet-4-5` |
 | `ISSUEPILOT_API_KEY` | pi stored auth | API key for the model's provider |
-| `ISSUEPILOT_BUDGET_USD` | `0.5` | Spend cap per run; aborts the session when exceeded |
+| `ISSUEPILOT_BUDGET_USD` | `0.5` | Spend cap per run for models with catalog pricing; aborts the session when exceeded |
+| `ISSUEPILOT_BUDGET_TOKENS` | `100000` | Token cap per run when the model has no catalog pricing (worker-computed fallback) |
 | `ISSUEPILOT_TIMEOUT_MINUTES` | `30` | Wall-clock cap per run |
 | `ISSUEPILOT_COMMENT` | `1` (`0` disables) | Post progress comments to the issue |
 | `ISSUEPILOT_RUNS_DIR` | `runs` | Directory for run records |
@@ -108,10 +110,6 @@ extensions — no pi core code is modified.
 
 ## Known limitations
 
-- **Budget enforcement needs pricing data.** Spend is computed from
-  `usage.cost.total`, which providers report or the model catalog estimates.
-  Models added via a custom `models.json` overlay usually have no pricing, so
-  the budget fuse only trips for catalog-priced models.
 - **Failure discipline is model-dependent.** When an issue cannot be
   reproduced, weaker models may still commit speculative fixes despite the
   fail-closed reproduction gate in the prompt. Measure per-model behavior with

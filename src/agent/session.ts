@@ -15,11 +15,15 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { RunConfig } from "../config.ts";
 import { safetyGateExtension, type SafetyGateState } from "../safety/extension.ts";
+import type { TokenRates } from "../usage.ts";
+import { ratesFromModelCost } from "../usage.ts";
 import { webToolsExtension } from "../web-tools/index.ts";
 import { buildSystemPrompt, type IssueInput } from "./prompt.ts";
 
 export interface CreatedSession {
 	session: Awaited<ReturnType<typeof createAgentSession>>["session"];
+	/** Catalog rates for the resolved model, $/Mtok; undefined when the model has no pricing. */
+	rates: TokenRates | undefined;
 	dispose: () => void;
 }
 
@@ -91,6 +95,7 @@ export async function createFixSession(options: {
 
 	return {
 		session,
+		rates: ratesFromModelCost(model?.cost),
 		dispose: () => session.dispose(),
 	};
 }

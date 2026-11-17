@@ -19,6 +19,7 @@ import {
 import { GitHubClient, prBody, renderComments, type GhIssue } from "./github/api.ts";
 import { makeRunId, writeRunRecord, type FailureCategory, type RunRecord } from "./runs.ts";
 import type { SafetyGateState } from "./safety/extension.ts";
+import { estimateCostUsd, totalTokens, UsageTracker, type TokenRates, type UsageMessage } from "./usage.ts";
 
 /** Outcome the worker parses from the agent's final RESULT line. */
 export type AgentOutcome =
@@ -27,17 +28,9 @@ export type AgentOutcome =
 	| { kind: "blocked"; reason: string }
 	| { kind: "no_result" };
 
-/** The session surface the worker uses; structural so tests can inject fakes. */
-export interface WorkerMessage {
-	role: string;
+/** The message shape the worker reads from a session; structural so tests can inject fakes. */
+export interface WorkerMessage extends UsageMessage {
 	content?: string | ReadonlyArray<{ type: string; text?: string }>;
-	usage?: {
-		cost?: { total?: number };
-		input?: number;
-		output?: number;
-		cacheRead?: number;
-		cacheWrite?: number;
-	};
 }
 
 export interface WorkerSession {
@@ -50,6 +43,8 @@ export interface WorkerSession {
 
 export interface CreatedSession {
 	session: WorkerSession;
+	/** Catalog rates for the model in use, $/Mtok; undefined when the model has no pricing. */
+	rates: TokenRates | undefined;
 	dispose: () => void;
 }
 
@@ -91,36 +86,6 @@ export const DEFAULT_DEPS: WorkerDeps = {
 	now: () => Date.now(),
 	randomId: () => Math.random().toString(36).slice(2, 8),
 };
-
-interface UsageTotals {
-	costUsd: number;
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
-}
-
-function emptyTotals(): UsageTotals {
-	return { costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-}
-
-/**
- * Sum usage across the session's messages. `Usage.cost.total` is the
- * provider-billed cost when reported, otherwise a catalog estimate.
- */
-function foldUsage(messages: readonly WorkerMessage[]): UsageTotals {
-	const totals = emptyTotals();
-	for (const message of messages) {
-		const usage = message.role === "assistant" ? message.usage : undefined;
-		if (!usage) continue;
-		totals.costUsd += usage.cost?.total ?? 0;
-		totals.input += usage.input ?? 0;
-		totals.output += usage.output ?? 0;
-		totals.cacheRead += usage.cacheRead ?? 0;
-		totals.cacheWrite += usage.cacheWrite ?? 0;
-	}
-	return totals;
-}
 
 /** Parse the RESULT marker from the agent's final message text. */
 export function parseOutcome(lastAssistantText: string): AgentOutcome {
@@ -171,6 +136,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 	let exceededBudget = false;
 	let timedOut = false;
 	let created: CreatedSession | undefined;
+	const tracker = new UsageTracker();
 
 	const comment = async (body: string): Promise<void> => {
 		if (!config.comment) return;
@@ -201,8 +167,10 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		record.outcome = outcome;
 		record.failureCategory = category;
 		record.phases.finishedAt = deps.now();
-		const totals = foldUsage(created?.session.state.messages ?? []);
-		record.costUsd = totals.costUsd;
+		const totals = tracker.update(created?.session.state.messages ?? []);
+		// Worker-computed spend when the model has pricing; the provider-reported
+		// sum is only a cross-check fallback for the record.
+		record.costUsd = created?.rates ? estimateCostUsd(totals, created.rates) : totals.costUsd;
 		record.tokens = { input: totals.input, output: totals.output, cacheRead: totals.cacheRead, cacheWrite: totals.cacheWrite };
 		record.blockedCommands = gateState.blocked;
 		await writeRunRecord(config.runsDir, record);
@@ -229,13 +197,13 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		await deps.git.createFixBranch(worktree, branch);
 		const base = await deps.git.captureBase(worktree);
 
-		const { session, dispose } = await deps.createSession({
+		const { session, dispose, rates } = await deps.createSession({
 			cwd: worktree,
 			config,
 			issue: { repo: config.repo, number: issue.number, title: issue.title, body: issue.body, comments: renderComments(issue) },
 			gateState,
 		});
-		created = { session, dispose };
+		created = { session, rates, dispose };
 
 		const timeout = setTimeout(() => {
 			timedOut = true;
@@ -243,9 +211,15 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		}, config.timeoutMinutes * 60 * 1000);
 		const unsubscribe = session.subscribe(() => {
 			if (exceededBudget) return;
-			if (foldUsage(session.state.messages).costUsd <= config.budgetUsd) return;
+			const totals = tracker.update(session.state.messages);
+			// Priced models gate on worker-computed USD spend; without pricing the
+			// USD cap is unenforceable, so a raw token cap takes over.
+			const overBudget = created?.rates
+				? estimateCostUsd(totals, created.rates) > config.budgetUsd
+				: totalTokens(totals) > config.budgetTokens;
+			if (!overBudget) return;
 			exceededBudget = true;
-			console.error(`[issuepilot] budget of $${config.budgetUsd} exceeded, aborting`);
+			console.error(`[issuepilot] ${created?.rates ? "$" + config.budgetUsd : config.budgetTokens + "-token"} budget exceeded, aborting`);
 			void session.abort();
 		});
 
@@ -260,11 +234,11 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 
 		if (exceededBudget) {
 			record.status = "budget_exceeded";
-			const result = await finish(
-				`Token budget of $${config.budgetUsd} exceeded; task aborted. No PR opened.`,
-				"budget",
-			);
-			await comment(`IssuePilot stopped: the token budget of $${config.budgetUsd} for this run was exceeded.`);
+			const cap = created?.rates
+				? `$${config.budgetUsd} spend cap`
+				: `${config.budgetTokens}-token cap (no catalog pricing for ${config.model ?? "the model"})`;
+			const result = await finish(`Budget exceeded (${cap}); task aborted. No PR opened.`, "budget");
+			await comment(`IssuePilot stopped: the run's budget (${cap}) was exceeded.`);
 			return result;
 		}
 

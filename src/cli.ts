@@ -22,7 +22,8 @@ Environment:
   ISSUEPILOT_API_KEY          API key for the model's provider (or use pi's stored auth)
   ISSUEPILOT_MODELS_FILE      models.json overlay defining custom providers/models
   ISSUEPILOT_THINKING         reasoning effort: minimal | low | medium | high
-  ISSUEPILOT_BUDGET_USD       spend cap per run (default 0.5)
+  ISSUEPILOT_BUDGET_USD       spend cap per run for priced models (default 0.5)
+  ISSUEPILOT_BUDGET_TOKENS    token cap per run when the model has no pricing (default 100000)
   ISSUEPILOT_TIMEOUT_MINUTES  wall-clock cap per run (default 30)
   ISSUEPILOT_GIT_PROTOCOL     https (default) or ssh, for clone and push
   GITHUB_TOKEN                token used for issue comments, push, and PR creation`;
@@ -92,7 +93,7 @@ async function main(argv: string[]): Promise<number> {
 		comment: !parsed.flags.noComment,
 	});
 
-	console.error(`[issuepilot] run ${config.repo}#${config.issue} model=${config.model ?? "(settings default)"} budget=$${config.budgetUsd}`);
+	console.error(`[issuepilot] run ${config.repo}#${config.issue} model=${config.model ?? "(settings default)"} budget=$${config.budgetUsd} or ${config.budgetTokens} tokens`);
 	const result = await runIssue(config);
 
 	const { record } = result;

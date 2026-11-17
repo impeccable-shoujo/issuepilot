@@ -15,6 +15,8 @@ export interface RunConfig {
 	thinkingLevel: "minimal" | "low" | "medium" | "high" | undefined;
 	/** Spend cap in USD per run. The session is aborted when exceeded. */
 	budgetUsd: number;
+	/** Token cap per run, used when the model has no catalog pricing (the USD cap would be unenforceable). */
+	budgetTokens: number;
 	/** Wall-clock cap in minutes per run. The session is aborted when exceeded. */
 	timeoutMinutes: number;
 	/** Directory for run records (JSON). */
@@ -28,6 +30,7 @@ export interface RunConfig {
 }
 
 export const DEFAULT_BUDGET_USD = 0.5;
+export const DEFAULT_BUDGET_TOKENS = 100_000;
 export const DEFAULT_TIMEOUT_MINUTES = 30;
 
 function envNumber(value: string | undefined, fallback: number): number {
@@ -52,6 +55,7 @@ export function resolveConfig(options: {
 	issue: number;
 	model?: string;
 	budgetUsd?: number;
+	budgetTokens?: number;
 	timeoutMinutes?: number;
 	comment?: boolean;
 }): RunConfig {
@@ -63,6 +67,7 @@ export function resolveConfig(options: {
 		modelsFile: process.env.ISSUEPILOT_MODELS_FILE,
 		thinkingLevel: parseThinkingLevel(process.env.ISSUEPILOT_THINKING),
 		budgetUsd: options.budgetUsd ?? envNumber(process.env.ISSUEPILOT_BUDGET_USD, DEFAULT_BUDGET_USD),
+		budgetTokens: options.budgetTokens ?? envNumber(process.env.ISSUEPILOT_BUDGET_TOKENS, DEFAULT_BUDGET_TOKENS),
 		timeoutMinutes: options.timeoutMinutes ?? envNumber(process.env.ISSUEPILOT_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES),
 		runsDir: process.env.ISSUEPILOT_RUNS_DIR ?? "runs",
 		workDir: process.env.ISSUEPILOT_WORK_DIR ?? "work",

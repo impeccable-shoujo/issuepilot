@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseOutcome, type WorkerDeps, type WorkerMessage, type WorkerSession } from "../src/worker.ts";
 import { resolveConfig } from "../src/config.ts";
 import type { SafetyGateState } from "../src/safety/extension.ts";
+import type { TokenRates } from "../src/usage.ts";
 
 function assistantMessage(text: string, costTotal = 0.1): WorkerMessage {
 	return {
@@ -25,6 +26,7 @@ function makeDeps(options: {
 	session: WorkerSession;
 	changes: { dirty: boolean; stat: string };
 	issue?: Record<string, unknown>;
+	rates?: TokenRates | undefined;
 }) {
 	const calls: { git: string[]; comments: string[]; prs: unknown[] } = { git: [], comments: [], prs: [] };
 	const deps: WorkerDeps = {
@@ -65,7 +67,7 @@ function makeDeps(options: {
 			},
 			defaultBranch: async () => "main",
 		},
-		createSession: async () => ({ session: options.session, dispose: () => {} }),
+		createSession: async () => ({ session: options.session, rates: options.rates, dispose: () => {} }),
 		now: () => 1_000,
 		randomId: () => "xyz",
 	};
@@ -115,10 +117,12 @@ describe("worker pipeline", () => {
 		expect(calls.comments[1]).toContain("no failing test");
 	});
 
-	it("marks budget_exceeded when spend passes the cap", async () => {
+	it("marks budget_exceeded when worker-computed spend passes the USD cap", async () => {
 		const { runIssue } = await import("../src/worker.ts");
 		const session = fakeSession([assistantMessage("mid-work", 0.4), assistantMessage("more", 0.4)]);
-		const { deps, calls } = makeDeps({ session, changes: { dirty: false, stat: "" } });
+		// 120 tokens per message at $5000/Mtok = $0.60 per message; $1.20 total > $0.5 cap.
+		const rates: TokenRates = { input: 5000, output: 5000, cacheRead: 5000, cacheWrite: 5000 };
+		const { deps, calls } = makeDeps({ session, changes: { dirty: false, stat: "" }, rates });
 		const config = resolveConfig({ repo: "owner/repo", issue: 42, budgetUsd: 0.5, comment: true });
 
 		// The budget check runs on session events; fire one as soon as the worker subscribes.
@@ -130,8 +134,30 @@ describe("worker pipeline", () => {
 
 		expect(result.record.status).toBe("budget_exceeded");
 		expect(result.record.failureCategory).toBe("budget");
+		expect(result.record.costUsd).toBeCloseTo(1.2);
 		expect(calls.prs.length).toBe(0);
-		expect(calls.comments.at(-1)).toContain("budget");
+		expect(calls.comments.at(-1)).toContain("$0.5 spend cap");
+	});
+
+	it("falls back to the token cap when the model has no pricing", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("mid-work"), assistantMessage("more")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: false, stat: "" }, rates: undefined });
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, budgetTokens: 200, comment: true });
+
+		session.subscribe = (fn: (event: unknown) => void) => {
+			fn(undefined);
+			return () => {};
+		};
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("budget_exceeded");
+		expect(result.record.failureCategory).toBe("budget");
+		// 240 billed tokens total (2 x 120) over the 200-token cap.
+		expect(result.record.outcome).toContain("200-token cap");
+		expect(result.record.outcome).toContain("no catalog pricing");
+		expect(calls.prs.length).toBe(0);
+		expect(calls.comments.at(-1)).toContain("200-token cap");
 	});
 
 	it("reports no-changes failure when the agent says FIXED on a clean worktree", async () => {
