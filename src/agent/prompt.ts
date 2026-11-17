@@ -47,5 +47,5 @@ ${GUIDELINES}
 End your final message with exactly one of these lines:
 RESULT: FIXED <one sentence describing the change>
 RESULT: CANNOT_REPRODUCE <why the bug could not be reproduced>
-RESULT: BLOCKED <what blocks the fix: missing design decision, pre-existing failure, ...>`;
+RESULT: BLOCKED <what blocks the fix; when it applies, say "needs a design decision" or "pre-existing failure">`;
 }

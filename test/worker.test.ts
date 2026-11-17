@@ -187,8 +187,21 @@ describe("worker pipeline", () => {
 		const result = await runIssue(config, deps);
 
 		expect(result.record.status).toBe("failed");
-		expect(result.record.failureCategory).toBe("tests_failed");
+		expect(result.record.failureCategory).toBe("no_changes");
 		expect(calls.comments.length).toBe(0);
+	});
+
+	it("classifies blocked reasons as design decisions or pre-existing failures", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+
+		const design = fakeSession([assistantMessage("RESULT: BLOCKED needs a design decision on the public API")]);
+		const designResult = await runIssue(config, makeDeps({ session: design, changes: { dirty: false, stat: "" } }).deps);
+		expect(designResult.record.failureCategory).toBe("needs_design_decision");
+
+		const preExisting = fakeSession([assistantMessage("RESULT: BLOCKED pre-existing failure in the build script")]);
+		const preExistingResult = await runIssue(config, makeDeps({ session: preExisting, changes: { dirty: false, stat: "" } }).deps);
+		expect(preExistingResult.record.failureCategory).toBe("pre_existing_failure");
 	});
 
 	it("rejects the delivery when the worker rerun finds no reproduction evidence", async () => {
@@ -240,7 +253,7 @@ describe("worker pipeline", () => {
 		const result = await runIssue(config, deps);
 
 		expect(result.record.status).toBe("failed");
-		expect(result.record.failureCategory).toBe("other");
+		expect(result.record.failureCategory).toBe("infra_error");
 		expect(result.record.outcome).toContain("network down");
 		expect(calls.comments.at(-1)).toContain("internal error");
 	});

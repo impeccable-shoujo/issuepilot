@@ -116,8 +116,19 @@ function lastAssistantText(session: WorkerSession): string {
 	return "";
 }
 
+/** Classify an agent-reported BLOCKED reason into the canonical taxonomy. */
+function blockedCategory(reason: string): FailureCategory {
+	const text = reason.toLowerCase();
+	if (text.includes("design")) return "needs_design_decision";
+	if (text.includes("pre-existing") || text.includes("preexisting") || text.includes("already failing")) {
+		return "pre_existing_failure";
+	}
+	return "other";
+}
+
 function failureCategory(outcome: AgentOutcome): FailureCategory {
 	if (outcome.kind === "cannot_reproduce") return "cannot_reproduce";
+	if (outcome.kind === "blocked") return blockedCategory(outcome.reason);
 	return "other";
 }
 
@@ -295,7 +306,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		}
 
 		if (outcome.kind === "fixed") {
-			const result = await finish("Agent reported FIXED but the worktree has no changes.", "tests_failed");
+			const result = await finish("Agent reported FIXED but the worktree has no changes.", "no_changes");
 			await comment("IssuePilot stopped: it reported success but produced no changes. No PR was opened.");
 			return result;
 		}
@@ -313,7 +324,9 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			: error instanceof Error
 				? error.message
 				: String(error);
-		const result = await finish(`Worker error: ${message}`, "other");
+		// Everything reaching this handler is worker plumbing (clone, push, gh)
+		// or a wall-clock abort — never an agent-capability signal.
+		const result = await finish(`Worker error: ${message}`, timedOut ? "budget" : "infra_error");
 		await comment(`IssuePilot run failed with an internal error: ${message}`);
 		return result;
 	} finally {

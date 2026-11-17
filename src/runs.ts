@@ -7,12 +7,22 @@ import { mkdir, writeFile } from "node:fs/promises";
 
 export type RunStatus = "pr_opened" | "failed" | "budget_exceeded";
 
+/**
+ * Failure categories, mirroring the canonical table in the product doc
+ * (issuepilot-product-v2.md §6.5). Eval statistics exclude `infra_error`;
+ * `other` should stay below 10% — anything else means missing taxonomy.
+ */
 export type FailureCategory =
+	| "no_changes"
+	| "needs_design_decision"
+	| "pre_existing_failure"
 	| "cannot_reproduce"
 	| "no_reproduction_evidence"
 	| "tests_failed"
 	| "gate_blocked"
+	| "diff_too_large"
 	| "budget"
+	| "infra_error"
 	| "other";
 
 /** Worker-rerun proof that the repro script fails at base and passes at the fix. */
