@@ -95,6 +95,12 @@ deliveries and lets queued and in-flight runs finish.
 
 ### Configuration
 
+Configuration comes from environment variables, or from a `.env` file in the
+working directory (copy [`.env.example`](.env.example) and fill in values).
+The file is loaded by the CLI when present and gitignored so secrets stay
+out of git; variables already set in the environment win, and blank
+placeholders stay unset.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `ISSUEPILOT_MODEL` | pi settings default | `provider/model-id`, e.g. `anthropic/claude-sonnet-4-5` |
