@@ -3,7 +3,7 @@
  * data layer shared by `run` (writes) and the future `eval` command (reads).
  */
 
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 
 export type RunStatus = "pr_opened" | "failed" | "budget_exceeded";
 
@@ -99,4 +99,23 @@ export async function writeRunRecord(runsDir: string, record: RunRecord): Promis
 	const file = `${runsDir}/${record.id}.json`;
 	await writeFile(file, `${JSON.stringify(record, null, "\t")}\n`, "utf8");
 	return file;
+}
+
+/** Read every parseable run record from `runsDir`; corrupt files are skipped. */
+export async function readRunRecords(runsDir: string): Promise<RunRecord[]> {
+	let entries: string[];
+	try {
+		entries = await readdir(runsDir);
+	} catch {
+		return [];
+	}
+	const records: RunRecord[] = [];
+	for (const entry of entries.filter((name) => name.endsWith(".json")).sort()) {
+		try {
+			records.push(JSON.parse(await readFile(`${runsDir}/${entry}`, "utf8")) as RunRecord);
+		} catch {
+			// A corrupt record must not poison the aggregate.
+		}
+	}
+	return records;
 }

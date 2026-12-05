@@ -1,8 +1,8 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { makeRunId, type RunRecord, writeRunRecord } from "../src/runs.ts";
+import { makeRunId, type RunRecord, readRunRecords, writeRunRecord } from "../src/runs.ts";
 
 function sampleRecord(): RunRecord {
 	return {
@@ -35,5 +35,22 @@ describe("run records", () => {
 	it("formats the run id as date plus issue number", () => {
 		const id = makeRunId(new Date(2026, 10, 14, 9, 3, 7), 42);
 		expect(id).toBe("20261114-090307-issue42");
+	});
+
+	it("reads every parseable record back and skips corrupt files", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "issuepilot-runs-"));
+		const first = sampleRecord();
+		const second = { ...sampleRecord(), id: "20261114-120001-issue42-xyz" };
+		await writeRunRecord(dir, first);
+		await writeRunRecord(dir, second);
+		await writeFile(join(dir, "corrupt.json"), "{ not json", "utf8");
+		await writeFile(join(dir, "notes.txt"), "ignored", "utf8");
+
+		const records = await readRunRecords(dir);
+		expect(records.map((record) => record.id).sort()).toEqual([first.id, second.id]);
+	});
+
+	it("returns an empty list for a missing runs directory", async () => {
+		expect(await readRunRecords(join(tmpdir(), "issuepilot-nope-123"))).toEqual([]);
 	});
 });

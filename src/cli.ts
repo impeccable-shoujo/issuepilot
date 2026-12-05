@@ -1,11 +1,15 @@
 #!/usr/bin/env node
+
 /**
- * CLI entry point. P1 commands:
+ * CLI entry point:
  * - `issuepilot run owner/repo#42` — run the fix pipeline for one issue.
- * `eval` and `serve` arrive in P2/P3.
+ * - `issuepilot eval` — aggregate run records into quality metrics.
+ * `serve` arrives in P2.
  */
 
 import { parseIssueRef, resolveConfig } from "./config.ts";
+import { renderReport, summarizeRuns } from "./eval.ts";
+import { readRunRecords } from "./runs.ts";
 import { runIssue } from "./worker.ts";
 
 interface RunFlags {
@@ -17,6 +21,7 @@ interface RunFlags {
 
 const USAGE = `Usage:
   issuepilot run owner/repo#42 [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 30] [--no-comment]
+  issuepilot eval [--repo owner/repo] [--model provider/model-id]
 
 Environment:
   ISSUEPILOT_MODEL            provider/model-id (overridden by --model)
@@ -74,8 +79,53 @@ function parseRunFlags(argv: string[]): { ref: string; flags: RunFlags } | { err
 	return { ref: positional[0], flags };
 }
 
+function parseEvalFlags(argv: string[]): { repo?: string; model?: string } | { error: string } {
+	const flags: { repo?: string; model?: string } = {};
+	for (let index = 0; index < argv.length; index++) {
+		const arg = argv[index];
+		const value = argv[index + 1];
+		switch (arg) {
+			case "--repo":
+				if (!value) return { error: "--repo requires a value" };
+				flags.repo = value;
+				index++;
+				break;
+			case "--model":
+				if (!value) return { error: "--model requires a value" };
+				flags.model = value;
+				index++;
+				break;
+			default:
+				if (arg.startsWith("--")) return { error: `unknown flag: ${arg}` };
+				return { error: `unexpected argument: ${arg}` };
+		}
+	}
+	return flags;
+}
+
+/** `issuepilot eval`: fold run records into a metrics report on stdout. */
+async function runEval(argv: string[]): Promise<number> {
+	const parsed = parseEvalFlags(argv);
+	if ("error" in parsed) {
+		console.error(`error: ${parsed.error}\n\n${USAGE}`);
+		return 1;
+	}
+	const runsDir = process.env.ISSUEPILOT_RUNS_DIR ?? "runs";
+	const records = await readRunRecords(runsDir);
+	const filtered = records.filter(
+		(record) => (!parsed.repo || record.repo === parsed.repo) && (!parsed.model || record.model === parsed.model),
+	);
+	if (filtered.length === 0) {
+		console.error(`[issuepilot] no run records found in ${runsDir}`);
+		return 1;
+	}
+	console.log(renderReport(summarizeRuns(filtered)));
+	return 0;
+}
+
 async function main(argv: string[]): Promise<number> {
 	const [command, ...rest] = argv;
+	if (command === "eval") return runEval(rest);
 	if (command !== "run") {
 		console.error(USAGE);
 		return command === undefined || command === "--help" || command === "-h" ? 0 : 1;

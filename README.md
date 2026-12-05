@@ -105,9 +105,21 @@ Every run writes one JSON file to `runs/` (gitignored): status
 (`pr_opened` / `failed` / `budget_exceeded`), failure category, phase timings,
 token usage and cost, blocked commands, the PR link, the worker-rerun
 reproduction evidence, the worker-rerun test-suite evidence, and `baseCommit`
-— the commit the clone started from,
-which the future `issuepilot eval` command uses as the replay baseline for
-historical issues.
+— the commit the clone started from, which `issuepilot eval` uses as the
+replay baseline for historical issues.
+
+## Eval
+
+Aggregate run records into quality metrics — PR open rate, failure mix,
+spend, per-model breakdown:
+
+```bash
+issuepilot eval [--repo owner/repo] [--model provider/model-id]
+```
+
+`infra_error` runs are excluded from the rates (worker plumbing failures say
+nothing about fix quality); an `other` share above 10% is flagged as a
+missing failure category.
 
 ## Architecture
 
@@ -116,7 +128,8 @@ src/
 ├── cli.ts            # `issuepilot run owner/repo#42`
 ├── worker.ts         # pipeline: clone -> session -> delivery; budget, events, run record
 ├── config.ts         # env + flag resolution, `owner/repo#42` parsing
-├── runs.ts           # run record data layer (run writes, eval will read)
+├── runs.ts           # run record data layer (run writes, eval reads)
+├── eval.ts           # aggregate run records into PR open rate / failure mix / spend
 ├── diffguard.ts      # change-surface caps (150 lines / 5 files) before push
 ├── suite.ts          # worker rerun of the project test suite before push
 ├── git.ts            # clone/branch/commit/push plumbing (token via env-scoped credential helper)
@@ -148,8 +161,6 @@ extensions — no pi core code is modified.
   dedicated container per run; the agent session, repro reruns, and suite
   reruns execute inside it, so safety-gate bypasses stop mattering.
 - **P2**: webhook trigger + task queue (GitHub App listens for labeled issues).
-- **P3**: eval replay harness — batch-run a benchmark set of historical fixes
-  and aggregate run records into a metrics report (PR open rate, failure mix).
 
 ## Development
 
