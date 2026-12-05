@@ -153,6 +153,28 @@ Image requirements: POSIX shell, git, and the repo's runtime dependencies.
 `rg` (ripgrep) is recommended for the grep tool — without it the container
 falls back to plain `grep -rn`, which ignores `.gitignore`.
 
+3. **Deploying `serve`** — the same image runs the webhook service as a
+   long-lived container:
+
+```bash
+docker build -t issuepilot .
+docker run -d --name issuepilot-serve \
+  -p 8080:8080 \
+  -e ISSUEPILOT_WEBHOOK_SECRET=... \
+  -e GITHUB_TOKEN -e ISSUEPILOT_MODEL -e ISSUEPILOT_API_KEY \
+  -e ISSUEPILOT_EXEC_IMAGE=node:24-slim \
+  -v issuepilot-runs:/app/runs \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  issuepilot serve
+```
+
+Point the repository webhook at `http://<host>:8080/webhook` (content type
+`application/json`, the same `ISSUEPILOT_WEBHOOK_SECRET`). In production,
+terminate TLS in front of the service: the signature proves who sent the
+payload, not that it was private in transit. `GET /healthz` serves liveness
+checks; `docker logs issuepilot-serve` shows per-delivery decisions
+(triggered / ignored / rejected) and run progress.
+
 ## Run records
 
 Every run writes one JSON file to `runs/` (gitignored): status
