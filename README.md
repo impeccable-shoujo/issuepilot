@@ -106,7 +106,7 @@ placeholders stay unset.
 | `ISSUEPILOT_MODEL` | pi settings default | `provider/model-id`, e.g. `anthropic/claude-sonnet-4-5` |
 | `ISSUEPILOT_API_KEY` | pi stored auth | API key for the model's provider |
 | `ISSUEPILOT_BUDGET_USD` | `0.5` | Spend cap per run for models with catalog pricing; aborts the session when exceeded |
-| `ISSUEPILOT_BUDGET_TOKENS` | `100000` | Token cap per run when the model has no catalog pricing (worker-computed fallback) |
+| `ISSUEPILOT_BUDGET_TOKENS` | `100000` | Token cap per run when the model has no catalog pricing (worker-computed fallback; counts cached prompt reads too, so pi sessions that span many turns need headroom) |
 | `ISSUEPILOT_TIMEOUT_MINUTES` | `30` | Wall-clock cap per run |
 | `ISSUEPILOT_SUITE_TIMEOUT_MINUTES` | `10` | Wall-clock cap for the worker's test-suite rerun before delivery |
 | `ISSUEPILOT_COMMENT` | `1` (`0` disables) | Post progress comments to the issue |
