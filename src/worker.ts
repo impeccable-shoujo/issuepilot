@@ -19,13 +19,13 @@ import {
 	defaultBranch,
 	pushBranch,
 } from "./git.ts";
-import { GitHubClient, ghExec, prBody, renderComments, type GhIssue } from "./github/api.ts";
-import { parseOutcome, type AgentOutcome } from "./outcome.ts";
-import { verifyReproduction, type ReproVerification } from "./repro.ts";
-import { makeRunId, writeRunRecord, type FailureCategory, type RunRecord, type SuiteEvidence } from "./runs.ts";
-import { verifySuite, type SuiteVerification } from "./suite.ts";
+import { GitHubClient, ghExec, prBody, renderComments } from "./github/api.ts";
+import { type AgentOutcome, parseOutcome } from "./outcome.ts";
+import { type ReproVerification, verifyReproduction } from "./repro.ts";
+import { type FailureCategory, makeRunId, type RunRecord, writeRunRecord } from "./runs.ts";
 import type { SafetyGateState } from "./safety/extension.ts";
-import { estimateCostUsd, totalTokens, UsageTracker, type TokenRates, type UsageMessage } from "./usage.ts";
+import { type SuiteVerification, verifySuite } from "./suite.ts";
+import { estimateCostUsd, type TokenRates, totalTokens, type UsageMessage, UsageTracker } from "./usage.ts";
 
 /** The outcome the worker parses from the agent's final RESULT line; see outcome.ts. */
 export type { AgentOutcome };
@@ -242,7 +242,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 				: totalTokens(totals) > config.budgetTokens;
 			if (!overBudget) return;
 			exceededBudget = true;
-			console.error(`[issuepilot] ${created?.rates ? "$" + config.budgetUsd : config.budgetTokens + "-token"} budget exceeded, aborting`);
+			console.error(`[issuepilot] ${created?.rates ? `$${config.budgetUsd}` : `${config.budgetTokens}-token`} budget exceeded, aborting`);
 			void session.abort();
 		});
 

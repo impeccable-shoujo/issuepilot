@@ -1,4 +1,4 @@
-﻿﻿/** Tests for the search tool: mocked provider responses, no network access. */
+﻿/** Tests for the search tool: mocked provider responses, no network access. */
 
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { TextContent } from "@earendil-works/pi-ai";
@@ -233,7 +233,7 @@ describe("search tool", () => {
 		expect(result.isError).toBeUndefined();
 		const [, init] = (fetchMock.mock.calls as unknown as [string, RequestInit][])[0];
 		const headers = init.headers as Record<string, string>;
-		expect(headers["Authorization"]).toBe("Bearer tvly-test");
+		expect(headers.Authorization).toBe("Bearer tvly-test");
 		expect(headers["X-Tavily-Access-Mode"]).toBeUndefined();
 	});
 });

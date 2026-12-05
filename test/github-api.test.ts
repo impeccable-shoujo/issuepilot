@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GitHubClient, prBody, renderComments, type GhExec } from "../src/github/api.ts";
+import { type GhExec, GitHubClient, prBody, renderComments } from "../src/github/api.ts";
 
 function execWith(responses: Record<string, string>): { exec: GhExec; calls: Array<{ args: string[]; stdin?: string }> } {
 	const calls: Array<{ args: string[]; stdin?: string }> = [];

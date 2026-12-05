@@ -26,7 +26,7 @@ describe("cli entry", () => {
 	it("is directly runnable and prints usage on --help", async () => {
 		const { code, stderr } = await new Promise<{ code: number; stderr: string }>((resolve) => {
 			// Usage goes to stderr; exit code 0 for --help.
-			const child = execFile("node", ["src/cli.ts", "--help"], { cwd: root, windowsHide: true }, (error, _stdout, stderr) => {
+			const _child = execFile("node", ["src/cli.ts", "--help"], { cwd: root, windowsHide: true }, (error, _stdout, stderr) => {
 				resolve({ code: error && typeof error.code === "number" ? error.code : error ? 1 : 0, stderr });
 			});
 		});
@@ -39,7 +39,7 @@ describe("cli entry", () => {
 	// full-suite parallel load the cold start can far exceed the global 30s.
 	it("rejects unknown flags with a nonzero exit code", async () => {
 		const { code, stderr } = await new Promise<{ code: number; stderr: string }>((resolve) => {
-			const child = execFile("node", ["src/cli.ts", "run", "owner/repo#42", "--bogus"], { cwd: root, windowsHide: true }, (error, _stdout, stderr) => {
+			const _child = execFile("node", ["src/cli.ts", "run", "owner/repo#42", "--bogus"], { cwd: root, windowsHide: true }, (error, _stdout, stderr) => {
 				resolve({ code: error && typeof error.code === "number" ? error.code : error ? 1 : 0, stderr });
 			});
 		});

@@ -4,8 +4,9 @@
  * count for fetch; provider and result count for search).
  */
 
-import { Text, type Component } from "@earendil-works/pi-tui";
-import { type ToolDefinition, type ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
+import { type Component, Text } from "@earendil-works/pi-tui";
+import type { TSchema } from "typebox";
 
 export interface FetchDetails {
 	status: number;
@@ -39,7 +40,7 @@ function reuseText(lastComponent: Component | undefined, text: string): Componen
 	return component;
 }
 
-export const fetchRenderers: Pick<ToolDefinition<any, FetchDetails | undefined>, "renderCall" | "renderResult"> = {
+export const fetchRenderers: Pick<ToolDefinition<TSchema, FetchDetails | undefined>, "renderCall" | "renderResult"> = {
 	renderCall(args, theme, context) {
 		const url = (args as { url?: string } | undefined)?.url ?? "";
 		return reuseText(
@@ -61,7 +62,7 @@ export const fetchRenderers: Pick<ToolDefinition<any, FetchDetails | undefined>,
 	},
 };
 
-export const searchRenderers: Pick<ToolDefinition<any, SearchDetails | undefined>, "renderCall" | "renderResult"> = {
+export const searchRenderers: Pick<ToolDefinition<TSchema, SearchDetails | undefined>, "renderCall" | "renderResult"> = {
 	renderCall(args, theme, context) {
 		const query = (args as { query?: string } | undefined)?.query ?? "";
 		return reuseText(

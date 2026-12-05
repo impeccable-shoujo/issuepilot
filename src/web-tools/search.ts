@@ -6,11 +6,9 @@
  * API keys only ever come from the environment.
  */
 
-import { Type } from "typebox";
-import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { defineTool } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { decodeEntities } from "./html-to-text.ts";
-import type { SearchDetails } from "./renderers.ts";
 import { searchRenderers } from "./renderers.ts";
 
 const REQUEST_TIMEOUT_MS = 15000;
@@ -172,7 +170,7 @@ async function searchTavily(query: string, count: number, apiKey?: string): Prom
 		"user-agent": USER_AGENT,
 	};
 	if (apiKey) {
-		headers["Authorization"] = `Bearer ${apiKey}`;
+		headers.Authorization = `Bearer ${apiKey}`;
 	} else {
 		headers["X-Tavily-Access-Mode"] = "keyless";
 	}

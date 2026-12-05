@@ -8,13 +8,13 @@ import {
 	createAgentSession,
 	DefaultResourceLoader,
 	getAgentDir,
+	type InlineExtension,
 	ModelRuntime,
 	SessionManager,
 	SettingsManager,
-	type InlineExtension,
 } from "@earendil-works/pi-coding-agent";
 import type { RunConfig } from "../config.ts";
-import { safetyGateExtension, type SafetyGateState } from "../safety/extension.ts";
+import { type SafetyGateState, safetyGateExtension } from "../safety/extension.ts";
 import type { TokenRates } from "../usage.ts";
 import { ratesFromModelCost } from "../usage.ts";
 import { webToolsExtension } from "../web-tools/index.ts";

@@ -154,7 +154,7 @@ extensions — no pi core code is modified.
 ## Development
 
 ```bash
-npm run check      # tsc --noEmit
+npm run check      # tsc --noEmit + biome lint
 npm run test:fast  # pure-logic tests (gate, diffguard, usage, runs, ssrf, outcome, prompt) — seconds
 npm test           # everything, including real-git/npm integration tests — minutes
 ```

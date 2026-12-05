@@ -4,14 +4,14 @@
  * characters, and reports metadata through structuredContent.
  */
 
-import { Type } from "typebox";
-import { Agent } from "undici";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { defineTool } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { Agent } from "undici";
 import { extractTitle, htmlToText } from "./html-to-text.ts";
 import type { FetchDetails } from "./renderers.ts";
 import { fetchRenderers } from "./renderers.ts";
-import { MAX_REDIRECTS, assertSafeUrl, pinnedLookup } from "./ssrf-guard.ts";
+import { assertSafeUrl, MAX_REDIRECTS, pinnedLookup } from "./ssrf-guard.ts";
 
 const DEFAULT_MAX_CHARS = 20000;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;

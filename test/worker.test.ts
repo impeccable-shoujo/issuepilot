@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { parseOutcome, type WorkerDeps, type WorkerMessage, type WorkerSession } from "../src/worker.ts";
 import { resolveConfig } from "../src/config.ts";
 import type { SuiteEvidence } from "../src/runs.ts";
-import type { SuiteVerification } from "../src/suite.ts";
 import type { SafetyGateState } from "../src/safety/extension.ts";
+import type { SuiteVerification } from "../src/suite.ts";
 import type { TokenRates } from "../src/usage.ts";
+import type { WorkerDeps, WorkerMessage, WorkerSession } from "../src/worker.ts";
 
 function assistantMessage(text: string, costTotal = 0.1): WorkerMessage {
 	return {
@@ -107,7 +107,7 @@ function makeDeps(options: {
 	return { deps, calls };
 }
 
-const gateState: SafetyGateState = { blocked: [] };
+const _gateState: SafetyGateState = { blocked: [] };
 
 // The delivery path requires a token to push; runIssue scrubs it from the
 // environment, so each test re-arms it before resolveConfig reads it.
@@ -227,7 +227,7 @@ describe("worker pipeline", () => {
 	it("rejects the delivery when the diff guard trips", async () => {
 		const { runIssue } = await import("../src/worker.ts");
 		const session = fakeSession([assistantMessage("RESULT: FIXED huge rework")]);
-		const lines = " src/x.ts | 160 " + "+".repeat(10);
+		const lines = ` src/x.ts | 160 ${"+".repeat(10)}`;
 		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: `${lines}\n 1 file changed, 160 insertions(+)` } });
 		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: true });
 

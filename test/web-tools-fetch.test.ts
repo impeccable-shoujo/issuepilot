@@ -34,7 +34,7 @@ function makeResponse(body: string, options: FakeResponseOptions = {}): Response
 	const bytes = encoder.encode(body);
 	let sent = false;
 	const allHeaders: Record<string, string> = { "content-type": "text/html; charset=utf-8", ...headers };
-	if (location) allHeaders["location"] = location;
+	if (location) allHeaders.location = location;
 	return {
 		ok: status >= 200 && status < 300,
 		status,

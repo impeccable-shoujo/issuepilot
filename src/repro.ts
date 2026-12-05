@@ -6,11 +6,11 @@
  */
 
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import { randomUUID } from "node:crypto";
 import { checkoutBranch, checkoutCommit } from "./git.ts";
 import type { ReproEvidence } from "./runs.ts";
 

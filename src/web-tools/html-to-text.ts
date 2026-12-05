@@ -95,6 +95,7 @@ export function htmlToText(html: string): string {
 	text = text.replace(/<[^>]*>/g, "");
 	text = decodeEntities(text);
 	text = text.replace(/\n{3,}/g, "\n\n").trim();
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: NUL is the PRE placeholder sentinel and can never occur in HTML text.
 	text = text.replace(/\x00PRE(\d+)\x00/g, (_match, index: string) => {
 		const code = decodeEntities(preBlocks[Number(index)] ?? "");
 		return `\n\`\`\`\n${code}\n\`\`\`\n`;

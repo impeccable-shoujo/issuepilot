@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { estimateCostUsd, ratesFromModelCost, totalTokens, UsageTracker, type UsageMessage } from "../src/usage.ts";
+import { estimateCostUsd, ratesFromModelCost, totalTokens, type UsageMessage, UsageTracker } from "../src/usage.ts";
 
 function assistantMessage(tokens: { input: number; output: number }): UsageMessage {
 	return {

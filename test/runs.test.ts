@@ -2,7 +2,7 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { makeRunId, writeRunRecord, type RunRecord } from "../src/runs.ts";
+import { makeRunId, type RunRecord, writeRunRecord } from "../src/runs.ts";
 
 function sampleRecord(): RunRecord {
 	return {

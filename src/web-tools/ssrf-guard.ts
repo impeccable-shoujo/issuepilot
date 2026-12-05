@@ -8,8 +8,8 @@
  * later rebind of the hostname cannot redirect the socket.
  */
 
-import { lookup } from "node:dns/promises";
 import type { LookupAddress } from "node:dns";
+import { lookup } from "node:dns/promises";
 
 /** Maximum number of redirect hops fetch follows on its own. */
 export const MAX_REDIRECTS = 5;

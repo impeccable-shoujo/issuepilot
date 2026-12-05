@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
 import { verifySuite } from "../src/suite.ts";
 
 const exec = promisify(execFile);

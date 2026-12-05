@@ -131,7 +131,7 @@ export function prBody(options: { issue: number; summary: string; stat: string; 
 		options.stat,
 		"```",
 		"",
-		"Fixes #" + options.issue,
+		`Fixes #${options.issue}`,
 		"",
 		"Review required: this PR is a draft and is never merged automatically.",
 	].join("\n");
