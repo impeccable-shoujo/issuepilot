@@ -8,6 +8,7 @@ pull request — reporting progress on the issue along the way.
 
 ```
 GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -> draft PR -> issue comments]
+                   ^ one-shot (`run`) or webhook trigger (`serve`: label an issue, serial queue)
 ```
 
 ## Behavior boundaries
@@ -66,6 +67,32 @@ npm start -- run owner/repo#42
 Output: a draft PR URL on stdout, a run record in `runs/`, and progress
 comments on the issue.
 
+### Webhook trigger (`issuepilot serve`)
+
+Instead of one-shot runs, `serve` listens for GitHub webhooks and fixes
+issues automatically: label an issue and a run starts. It is a webhook
+receiver, not a full GitHub App — the webhook secret is the trust anchor, so
+only deliveries GitHub signed with your secret can trigger a run.
+
+```bash
+ISSUEPILOT_WEBHOOK_SECRET=... \
+GITHUB_TOKEN=ghp_... \
+ISSUEPILOT_MODEL=anthropic/claude-sonnet-4-5 \
+ISSUEPILOT_API_KEY=sk-... \
+issuepilot serve            # listens on :8080, POST /webhook
+```
+
+Point a repository webhook at `http://<host>:8080/webhook` (content type
+`application/json`) with the same secret. Only one delivery shape triggers a
+run: an `issues` event with action `labeled`, where the added label is the
+trigger label (`issuepilot` by default) and the issue is open. Runs go
+through a serial in-process queue — one fix at a time; a duplicate trigger
+for an issue that is already queued or running is ignored. Re-labeling an
+issue after a finished run is a legitimate rerun (the bot never labels issues
+itself, so there is no self-trigger loop). `GET /healthz` reports liveness
+and the currently active runs. On shutdown the server stops accepting
+deliveries and lets queued and in-flight runs finish.
+
 ### Configuration
 
 | Variable | Default | Meaning |
@@ -82,10 +109,13 @@ comments on the issue.
 | `ISSUEPILOT_CLEANUP_WORKTREES` | `1` (`0` keeps them) | Remove worktrees of successful and budget-aborted runs; failed runs always keep theirs for inspection |
 | `ISSUEPILOT_GIT_PROTOCOL` | `https` (`ssh` uses local keys) | Transport for clone and push |
 | `ISSUEPILOT_EXEC_IMAGE` | unset | Docker image for per-run full-session isolation: every agent tool (bash, read, edit, write, grep) and the repro/suite reruns execute inside a container with the worktree mounted; unset runs everything on the host |
+| `ISSUEPILOT_WEBHOOK_SECRET` | unset (required for `serve`) | Shared secret webhook deliveries are HMAC-verified against; the trust anchor of the trigger |
+| `ISSUEPILOT_WEBHOOK_PORT` | `8080` | Port for `issuepilot serve` |
+| `ISSUEPILOT_TRIGGER_LABEL` | `issuepilot` | Issue label that triggers a run in `serve` |
 | `ISSUEPILOT_GITHUB_TOKEN` | `GITHUB_TOKEN` | Worker-held GitHub token for comments, push, and PR creation; scrubbed from the agent environment |
 
 CLI flags override the environment: `--model`, `--budget-usd`,
-`--timeout-minutes`, `--no-comment`.
+`--timeout-minutes`, `--no-comment`, and for `serve`: `--port`, `--label`.
 
 ### Docker sandbox
 
@@ -149,7 +179,10 @@ missing failure category.
 
 ```
 src/
-├── cli.ts            # `issuepilot run owner/repo#42`
+├── cli.ts            # `issuepilot run owner/repo#42` / `serve` / `eval`
+├── serve.ts          # webhook server: HMAC-verified deliveries -> serial queue -> runIssue
+├── webhook.ts        # pure trigger logic: signature verification + labeled-issue decision
+├── queue.ts          # in-process serial task queue with duplicate-trigger dedupe
 ├── worker.ts         # pipeline: clone -> session -> delivery; budget, events, run record
 ├── config.ts         # env + flag resolution, `owner/repo#42` parsing
 ├── runs.ts           # run record data layer (run writes, eval reads)
@@ -191,12 +224,15 @@ container.
 
 ## Roadmap
 
-- **P2**: webhook trigger + task queue (GitHub App listens for labeled issues).
+- **P2** — done: webhook trigger + task queue (`issuepilot serve` listens for
+  labeled issues; no full GitHub App needed — the webhook secret is the trust
+  anchor).
+- **P3**: scale up per-model eval measurements with the harness.
 
 ## Development
 
 ```bash
 npm run check      # tsc --noEmit + biome lint
-npm run test:fast  # pure-logic tests (gate, diffguard, usage, runs, ssrf, outcome, prompt) — seconds
+npm run test:fast  # pure-logic tests (gate, diffguard, usage, runs, ssrf, outcome, prompt, webhook, queue, serve) — seconds
 npm test           # everything, including real-git/npm integration tests — minutes
 ```
