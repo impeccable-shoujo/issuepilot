@@ -25,10 +25,11 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
   string matching on the agent's bash commands, so indirection bypasses it: a
   script written to disk and executed, interpreters like `node -e`, encoded
   pipelines. It exists to catch accidents, not to contain a misbehaving
-  model. Two hard boundaries exist today: per-run container isolation (the
-  agent's bash tool executes inside a dedicated Docker container with only
-  the worktree mounted — set `ISSUEPILOT_EXEC_IMAGE`), and running the whole
-  bot in Docker (see below).
+  model. Two hard boundaries exist today: per-run container isolation (every
+  tool the agent session runs — bash, read, edit, write, grep — plus the
+  repro and suite reruns execute inside a dedicated Docker container with
+  only the worktree mounted, set `ISSUEPILOT_EXEC_IMAGE`), and running the
+  whole bot in Docker (see below).
 - **Budgeted.** Each run has a spend cap and a wall-clock cap. Spend is computed
   by the worker from token usage and catalog rates; models without pricing fall
   back to a raw token cap. When either cap is hit the session is aborted and
@@ -80,7 +81,7 @@ comments on the issue.
 | `ISSUEPILOT_WORK_DIR` | `work` | Directory for task worktrees |
 | `ISSUEPILOT_CLEANUP_WORKTREES` | `1` (`0` keeps them) | Remove worktrees of successful and budget-aborted runs; failed runs always keep theirs for inspection |
 | `ISSUEPILOT_GIT_PROTOCOL` | `https` (`ssh` uses local keys) | Transport for clone and push |
-| `ISSUEPILOT_EXEC_IMAGE` | unset | Docker image for per-run agent-bash isolation; unset runs bash on the host |
+| `ISSUEPILOT_EXEC_IMAGE` | unset | Docker image for per-run full-session isolation: every agent tool (bash, read, edit, write, grep) and the repro/suite reruns execute inside a container with the worktree mounted; unset runs everything on the host |
 | `ISSUEPILOT_GITHUB_TOKEN` | `GITHUB_TOKEN` | Worker-held GitHub token for comments, push, and PR creation; scrubbed from the agent environment |
 
 CLI flags override the environment: `--model`, `--budget-usd`,
@@ -93,12 +94,19 @@ Two layers, strongest first:
 1. **Per-run container isolation** — set `ISSUEPILOT_EXEC_IMAGE` (or
    `--exec-image`) to a Docker image that has a POSIX shell, git, and the
    repo's runtime dependencies. Every run starts a dedicated container with
-   the worktree mounted at `/work`; the agent's bash tool executes there via
-   `docker exec`. Commands the gate misses — or a `git push` — hit the
-   container, not the host. The gate stays on as a second layer.
+   the worktree mounted at `/work`; every tool the agent session runs — bash
+   via `docker exec`, and read/edit/write/grep through container-backed
+   operations (`cat`, stdin-piped writes, in-container `rg`/`grep`) —
+   executes there, as do the worker's repro-script and test-suite reruns
+   (untrusted code, so it must not touch the host). Commands the gate misses
+   — or a `git push` — hit the container, not the host. File tool arguments
+   travel as raw argv or positional shell parameters, never interpolated, so
+   agent-controlled text cannot inject into the worker's commands; paths are
+   translated host→`/work` and rejected outside the worktree. The gate stays
+   on as a second layer. The API key never enters the container: the session,
+   and therefore the key, stays in the worker process.
 
-2. **Whole-bot container** — the agent session itself still runs on the host
-   process (LLM streaming, file tools); run the entire bot in a container
+2. **Whole-bot container** — run the entire bot in a container
    with no host access:
 
 ```bash
@@ -111,8 +119,9 @@ docker run --rm \
   issuepilot run owner/repo#42
 ```
 
-Moving the whole agent session into a container (RPC mode) is the roadmap
-follow-up.
+Image requirements: POSIX shell, git, and the repo's runtime dependencies.
+`rg` (ripgrep) is recommended for the grep tool — without it the container
+falls back to plain `grep -rn`, which ignores `.gitignore`.
 
 ## Run records
 
@@ -144,7 +153,9 @@ src/
 ├── worker.ts         # pipeline: clone -> session -> delivery; budget, events, run record
 ├── config.ts         # env + flag resolution, `owner/repo#42` parsing
 ├── runs.ts           # run record data layer (run writes, eval reads)
-├── container.ts      # per-run container isolation (agent bash via docker exec)
+├── command-run.ts    # shared runner contract: host execFile vs container docker-exec adapters
+├── container.ts      # per-run container lifecycle (streaming exec, captured argv run, rg probe)
+├── container-fs.ts   # container-backed read/edit/write operations + in-container grep tool
 ├── eval.ts           # aggregate run records into PR open rate / failure mix / spend
 ├── diffguard.ts      # change-surface caps (150 lines / 5 files) before push
 ├── suite.ts          # worker rerun of the project test suite before push
@@ -162,7 +173,10 @@ src/
 Built on pi (`@earendil-works/pi-coding-agent`): the session runs the built-in
 `read`/`bash`/`edit`/`write`/`grep`/`todo` tools plus the vendored `fetch` and
 `search` web tools. The safety gate and web tools are loaded as inline
-extensions — no pi core code is modified.
+extensions — no pi core code is modified. With `ISSUEPILOT_EXEC_IMAGE` set,
+pi's own tool definitions are reused with container-backed operations
+injected, so the agent sees identical tools while their I/O lands in the
+container.
 
 ## Known limitations
 
@@ -170,11 +184,13 @@ extensions — no pi core code is modified.
   reproduced, weaker models may still commit speculative fixes despite the
   fail-closed reproduction gate in the prompt. Measure per-model behavior with
   the eval harness (P3); stronger models follow the contract more reliably.
+- **Container image needs repo runtime deps.** The per-run container image
+  must already contain the repo's toolchain (node/python, project
+  dependencies); builds happen outside the run. Without `rg`, grep falls
+  back to `.gitignore`-unaware `grep -rn`.
 
 ## Roadmap
 
-- **P2**: move the whole agent session into the per-run container (pi RPC
-  mode) so file tools are contained too — bash containment has shipped.
 - **P2**: webhook trigger + task queue (GitHub App listens for labeled issues).
 
 ## Development

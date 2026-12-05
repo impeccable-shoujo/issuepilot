@@ -72,6 +72,11 @@
   - 理由：`src/runs.ts` 数据层已就绪，eval 只差读取/聚合，可先量化“失败纪律是否模型相关”，验证 fix 质量后再投入常驻基础设施。
   - 验收：`issuepilot eval` 命令落地，输出 PR 打开率与失败分布报告。
 
+- [x] **13. P2——整会话入容器（全部文件工具 + repro/suite 重跑容器化）**（2026-12-05 完成）
+  - 现状：第 12 项只容器化了 bash；read/edit/write/grep 仍在宿主机执行（SDK grep 即便注入 operations 也在宿主机跑 rg，存在 agent 符号链接逃逸面）；repro/suite 重跑直接在宿主机执行无信任脚本（第 6 项遗留）。
+  - 决策：放弃路线图预告的 pi RPC 模式（需镜像装 pi、API key 进容器、gate/web tools 重新桥接），改用 SDK 原生 Operations 注入：read/edit/write 用 SDK 自带 `create*ToolDefinition(cwd, {operations})` 路由进容器，grep 用自定义工具在容器内跑 rg/grep（raw argv 传参防注入），会话与 API key 留在 worker 进程。
+  - 验收：`ISSUEPILOT_EXEC_IMAGE` 下全部五个文件工具 + repro/suite 重跑均经 `docker exec` 执行；路径翻译拒绝 worktree 之外；真实 busybox 容器端到端测试通过。
+
 ## 完成记录
 
 | 日期 | 条目 | commit | 备注 |
@@ -88,3 +93,4 @@
 | 2026-12-05 | 10. 引入 lint/format | `0fe11f3` | 接入 Biome 2.6.10（devDependency，`biome.json`：formatter 暂关避免大范围重排，linter recommended 开启，vcs useIgnoreFile 排除 runs/work）；`npm run check` 串联 `tsc --noEmit && biome check src test`；修复存量问题：2 处 `noExplicitAny`（`ToolDefinition<any>` → `TSchema`）、regex 中 NUL 哨兵加 biome-ignore 注明意图、search.test 去 BOM、无未用导入/变量、import 排序、useTemplate/useLiteralKeys 自动修复。127/127 通过 |
 | 2026-12-05 | 11. 先做 P3 eval harness，再做 P2 webhook 常驻 | `6e5c667` | `issuepilot eval [--repo] [--model]` 落地：`src/runs.ts` 新增 `readRunRecords`（损坏文件跳过），`src/eval.ts` 纯聚合 `summarizeRuns` + 文本渲染 `renderReport`（排除 infra_error 的 PR 打开率、失败分布、other>10% 告警、花费、按模型分组）；cli 新增 eval 子命令与 flags。已在 70 条真实历史 run record 上验证输出。README 新增 Eval 一节、架构图、路线图移除 P3（已交付）。127/127 通过 |
 | 2026-12-05 | 12. P2 前置——per-run 容器隔离（方案 B） | `ef26e8b` | 用户选定方案 B（agent bash 容器化）。新增 `src/container.ts`：`ISSUEPILOT_EXEC_IMAGE`/`--exec-image` 配置；每 run 启动专用容器（worktree 挂载 `/work`、keep-alive、best-effort `safe.directory` 修复），agent bash 经 `docker exec` 执行（流式输出、超时/abort kill、env 内联传递）；session.ts 经 pi SDK `customTools`+`excludeTools` 把内置 bash 换成容器版孪生工具（`resolveToolWiring`），agent 视角无感知；worker 全路径 finally 兜底 `docker rm -f`，run record 记录 `containerImage`。gate 保留为第二层。测试：参数构造、exec 超时/abort kill、启动/停止（fake docker）、真实 busybox 容器集成（`ISSUEPILOT_DOCKER_TESTS=1` gated，本机已实测通过）。README Docker sandbox 重写为两层边界、路线图更新。139 通过 + 1 gated skipped |
+| 2026-12-05 | 13. P2——整会话入容器 | `a061201` | 放弃路线图预告的 pi RPC 模式，改用 SDK 原生 Operations 注入（镜像无需装 pi、API key 不进容器、gate/web tools/usage/预算闸门原样保留）。`src/container.ts`：`RunningContainer` 新增 `run`（raw argv 捕获式执行：stdout 二进制安全、stdin 喂数据 `-i`、超时 kill→exit 124、字节上限截断标记、abort 支持）+ 容器内 rg 探测（`searchTool: rg|grep`）。新增 `src/container-fs.ts`：`toContainerPath` 路径翻译（拒绝 worktree 之外）；read/edit/write Operations（cat / stdin 管道 `cat > "$1"` / mkdir -p，路径走 `$1` 位置参数绝不插值，图片魔数嗅探）；自定义 grep 工具（容器内 rg/grep、raw argv、SDK 兼容输出格式与截断，本地轻量实现切断 pi 主入口重依赖链保住 test:fast）。session.ts `resolveToolWiring` 换装 5 个容器孪生工具（bash/read/edit/write/grep）；worker 把 repro/suite 重跑经 `src/command-run.ts`（host execFile / container 双适配器，统一超时 124 约定）路由进容器，第 6 项遗留闭环。测试 139→163 通过 + 2 gated（真实 busybox 端到端：write/read/edit/grep 往返、worktree 逃逸拒绝、busybox grep fallback，本机实测通过）；README Docker sandbox 重写、路线图移除该 P2 条目 |
