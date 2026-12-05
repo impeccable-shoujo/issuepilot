@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildSystemPrompt, type IssueInput } from "../src/agent/prompt.ts";
 import { parseIssueRef, resolveConfig } from "../src/config.ts";
-import { parseOutcome } from "../src/worker.ts";
+import { parseOutcome } from "../src/outcome.ts";
 
 describe("prompt builder", () => {
 	const issue: IssueInput = {
