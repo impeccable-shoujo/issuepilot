@@ -2,6 +2,11 @@
  * Safety gate rules: decides which bash commands the agent must not run.
  * Pure string analysis, no side effects, so the extension wrapper stays thin
  * and the rules are unit-testable.
+ *
+ * Best-effort by design: string matching cannot stop indirection — a script
+ * written to disk and executed, interpreters like `node -e`, encoded
+ * pipelines. The gate catches accidental damage, not a misbehaving model;
+ * containing the latter is the job of container isolation (roadmap P2).
  */
 
 export interface GateVerdict {

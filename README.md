@@ -21,6 +21,14 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
   blocked commands are recorded in the run record. The worker's GitHub token
   never enters the agent environment: it is scrubbed from the process before
   the session starts and injected per gh call.
+- **The gate is a speed bump, not a boundary.** The safety gate is plain
+  string matching on the agent's bash commands, so indirection bypasses it: a
+  script written to disk and executed, interpreters like `node -e`, encoded
+  pipelines. It exists to catch accidents, not to contain a misbehaving
+  model. The hard boundary is the container: run IssuePilot in Docker (see
+  below) so the agent, the worker-rerun repro scripts, and the test-suite
+  rerun all execute with no host access. Per-task containers are the next
+  step (roadmap).
 - **Budgeted.** Each run has a spend cap and a wall-clock cap. Spend is computed
   by the worker from token usage and catalog rates; models without pricing fall
   back to a raw token cap. When either cap is hit the session is aborted and
@@ -79,7 +87,9 @@ CLI flags override the environment: `--model`, `--budget-usd`,
 
 ### Docker sandbox
 
-Run each task in a container with no host access:
+The agent, the worker-rerun repro scripts, and the test-suite rerun all
+execute untrusted code, so run the whole bot in a container with no host
+access — this is the real security boundary today, not the safety gate:
 
 ```bash
 docker build -t issuepilot .
@@ -134,6 +144,9 @@ extensions — no pi core code is modified.
 
 ## Roadmap
 
+- **P2 (precondition)**: per-task container isolation — the worker spawns a
+  dedicated container per run; the agent session, repro reruns, and suite
+  reruns execute inside it, so safety-gate bypasses stop mattering.
 - **P2**: webhook trigger + task queue (GitHub App listens for labeled issues).
 - **P3**: eval replay harness — batch-run a benchmark set of historical fixes
   and aggregate run records into a metrics report (PR open rate, failure mix).
