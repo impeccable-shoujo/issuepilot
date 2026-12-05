@@ -5,12 +5,13 @@
  */
 
 import { Type } from "typebox";
+import { Agent } from "undici";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { extractTitle, htmlToText } from "./html-to-text.ts";
 import type { FetchDetails } from "./renderers.ts";
 import { fetchRenderers } from "./renderers.ts";
-import { MAX_REDIRECTS, assertSafeUrl } from "./ssrf-guard.ts";
+import { MAX_REDIRECTS, assertSafeUrl, pinnedLookup } from "./ssrf-guard.ts";
 
 const DEFAULT_MAX_CHARS = 20000;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
@@ -22,22 +23,36 @@ function isRedirect(status: number): boolean {
 }
 
 /**
- * Follow redirects manually, running the SSRF check on every hop, and return
- * the final non-redirect response.
+ * Follow redirects manually. Every hop revalidates the URL and pins the
+ * verified DNS result into the connection (custom connect lookup), so the
+ * address the guard checked is the address the socket opens — there is no
+ * rebinding window between validation and connect.
  */
-async function fetchFollowingRedirects(startUrl: URL, signal: AbortSignal): Promise<Response> {
+async function fetchFollowingRedirects(
+	startUrl: URL,
+	signal: AbortSignal,
+): Promise<{ response: Response; dispatcher: Agent }> {
 	let currentUrl = startUrl;
 	for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-		const url = await assertSafeUrl(currentUrl.href);
-		const response = await fetch(url, {
-			redirect: "manual",
-			signal,
-			headers: { "user-agent": USER_AGENT },
-		});
-		if (!isRedirect(response.status)) return response;
+		const target = await assertSafeUrl(currentUrl.href);
+		const dispatcher = new Agent({ connect: { lookup: pinnedLookup(target.addresses) } });
+		let response: Response;
+		try {
+			response = await fetch(target.url, {
+				redirect: "manual",
+				signal,
+				headers: { "user-agent": USER_AGENT },
+				dispatcher,
+			} as RequestInit);
+		} catch (err) {
+			void dispatcher.close();
+			throw err;
+		}
+		if (!isRedirect(response.status)) return { response, dispatcher };
 		void response.body?.cancel();
+		void dispatcher.close();
 		const location = response.headers.get("location");
-		if (!location) return response;
+		if (!location) return { response, dispatcher };
 		if (hop === MAX_REDIRECTS) {
 			throw new Error(`Too many redirects (more than ${MAX_REDIRECTS}) fetching ${startUrl.href}`);
 		}
@@ -150,46 +165,50 @@ async function runFetch(
 	const startUrl = await assertSafeUrl(rawUrl);
 	// The timeout signal is per call; AbortSignal.any needs at least one signal.
 	const signals = signal ? [signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)] : [AbortSignal.timeout(REQUEST_TIMEOUT_MS)];
-	const response = await fetchFollowingRedirects(startUrl, AbortSignal.any(signals));
-	const finalUrl = response.url || startUrl.href;
-	const status = response.status;
-	const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+	const { response, dispatcher } = await fetchFollowingRedirects(startUrl.url, AbortSignal.any(signals));
+	try {
+		const finalUrl = response.url || startUrl.url.href;
+		const status = response.status;
+		const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
 
-	if (status < 200 || status >= 300) {
+		if (status < 200 || status >= 300) {
+			return {
+				isError: true,
+				content: [{ type: "text", text: `HTTP ${status} ${response.statusText}: ${finalUrl}` }],
+				details: { status, contentType, title: "", charCount: 0 },
+			};
+		}
+
+		const kind = classifyContentType(contentType);
+		if (kind === "binary") {
+			return {
+				isError: true,
+				content: [
+					{ type: "text", text: `Unsupported content type: ${contentType || "unknown"} at ${finalUrl}` },
+				],
+				details: { status, contentType, title: "", charCount: 0 },
+			};
+		}
+
+		const body = (await readBodyCapped(response)).replace(/^\uFEFF/, "");
+		const rawText = kind === "html" ? htmlToText(body) : body;
+		const { text, truncated } = truncate(rawText, maxChars);
+		const title = kind === "html" ? extractTitle(body) : "";
+
 		return {
-			isError: true,
-			content: [{ type: "text", text: `HTTP ${status} ${response.statusText}: ${finalUrl}` }],
-			details: { status, contentType, title: "", charCount: 0 },
+			content: [{ type: "text", text }],
+			details: { status, contentType, title, charCount: rawText.length },
+			structuredContent: {
+				url: startUrl.url.href,
+				finalUrl,
+				status,
+				contentType: contentType || "unknown",
+				title,
+				charCount: rawText.length,
+				truncated,
+			},
 		};
+	} finally {
+		void dispatcher.close();
 	}
-
-	const kind = classifyContentType(contentType);
-	if (kind === "binary") {
-		return {
-			isError: true,
-			content: [
-				{ type: "text", text: `Unsupported content type: ${contentType || "unknown"} at ${finalUrl}` },
-			],
-			details: { status, contentType, title: "", charCount: 0 },
-		};
-	}
-
-	const body = (await readBodyCapped(response)).replace(/^\uFEFF/, "");
-	const rawText = kind === "html" ? htmlToText(body) : body;
-	const { text, truncated } = truncate(rawText, maxChars);
-	const title = kind === "html" ? extractTitle(body) : "";
-
-	return {
-		content: [{ type: "text", text }],
-		details: { status, contentType, title, charCount: rawText.length },
-		structuredContent: {
-			url: startUrl.href,
-			finalUrl,
-			status,
-			contentType: contentType || "unknown",
-			title,
-			charCount: rawText.length,
-			truncated,
-		},
-	};
 }

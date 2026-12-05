@@ -28,7 +28,7 @@
   - 目标：README 注明 gate 为 best-effort 速度 bump；路线图中把“agent 在隔离容器中执行（repro 执行与 bash 工具同样隔离）”列为 P2 前置项。
   - 验收：README 更新 + 路线图条目落地（容器隔离实现为独立任务）。
 
-- [ ] **5. SSRF DNS rebinding TOCTOU 缓解**
+- [x] **5. SSRF DNS rebinding TOCTOU 缓解**（2026-12-05 完成）
   - 现状：`src/web-tools/ssrf-guard.ts` 先 `lookup` 校验、`fetch` 再自行重新解析，两次解析之间可被 rebinding 换 IP。
   - 目标：使用 undici 自定 `connect.lookup` 复用校验时解析的地址，或文档化残余风险并列入容器隔离的缓解清单。
   - 验收：fetch 测试覆盖“校验与请求使用同一解析结果”或 README 有明确风险说明。
@@ -74,3 +74,4 @@
 | 2026-12-05 | 2. git push 的 token 不再出现在进程 argv | `56f26f1` | `src/git.ts` 移除 `http.extraheader` argv 方案，改为环境变量 + 内联 credential helper（`!f() { ... $ISSUEPILOT_PUSH_TOKEN; }; f`，git 自带 sh 执行，已在本机 `git credential fill` 实证）；新增 `GIT_TERMINAL_PROMPT=0` 防交互挂起；空 helper 先重置已有 helper 防回退到 GUI 提示。新增 `httpsPushConfig` 单测 + credential fill 端到端用例，109/109 通过 |
 | 2026-12-05 | 3. README 与 package.json 对齐 + CLI 可执行性 | `5d612a7` | `package.json` 新增 `"start": "node src/cli.ts"`，README 的 `npm start -- run ...` 不再落空；`src/cli.ts` 顶部加 `#!/usr/bin/env node`，Unix 全局安装可用。新增 `test/cli.test.ts` 4 用例（start/bin 配置一致、shebang 存在、真实 spawn `--help` 退出 0、未知 flag 退出 1；spawn 用例超时放宽至 120s 以容忍全量并行的冷启动）。113/113 通过，README 其余命令核对无偏差 |
 | 2026-12-05 | 4. 明确 safety gate 定位并推进容器隔离 | `fafcd87` | 文档化任务：README 行为边界新增"gate is a speed bump, not a boundary"条目（字符串匹配可被间接执行绕过，硬边界是容器）；Docker sandbox 一节改为明确的真实安全边界声明（agent、repro 重跑、套件重跑均在容器内无主机访问）；路线图将"per-task 容器隔离（worker 每次 run 派生专用容器，容纳 agent 会话/repro/套件执行）"列为 P2 前置条件；`src/safety/gate.ts` 模块注释同步注明 best-effort 定位。附带修复：全量并行下 git/suite 集成测试 30s 超时抖动，`vitest.config.ts` 全局 testTimeout 放宽至 120s。113/113 通过 |
+| 2026-12-05 | 5. SSRF DNS rebinding TOCTOU 缓解 | 本条 commit | 选择了实现而非仅文档化：`undici` 显式化为直接依赖（原为传递依赖）；`assertSafeUrl` 改为返回 `SafeTarget`（URL + 校验时解析到的全部地址，IP 字面量自钉）；新增 `pinnedLookup`——喂给 undici Agent 的自定义 `connect.lookup`，无论后续 DNS 如何 rebind，连接都复用校验通过的地址集，TOCTOU 窗口关闭；fetch 每一跳独立构建 dispatcher 并在用毕/出错时 close。测试：pinnedLookup 忽略 hostname（模拟 rebind）、SafeTarget 返回解析集、fetch 接线传递 Agent dispatcher。116/116 通过 |

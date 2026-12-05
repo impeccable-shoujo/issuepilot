@@ -1,7 +1,7 @@
 /** Tests for the SSRF guard: URL validation, private-range blocking, DNS-based checks. */
 
 import { describe, expect, it, vi } from "vitest";
-import { assertSafeUrl, isPrivateAddress } from "../src/web-tools/ssrf-guard.ts";
+import { assertSafeUrl, isPrivateAddress, pinnedLookup } from "../src/web-tools/ssrf-guard.ts";
 
 vi.mock("node:dns/promises", () => ({
 	lookup: vi.fn(async (hostname: string) => {
@@ -88,8 +88,29 @@ describe("assertSafeUrl", () => {
 		await expect(assertSafeUrl("http://v6private.example.com/")).rejects.toThrow("fd12::1");
 	});
 
-	it("returns the parsed URL for public sites", async () => {
-		const url = await assertSafeUrl("https://example.com/page");
-		expect(url.hostname).toBe("example.com");
+	it("returns the parsed URL with the resolved addresses for public sites", async () => {
+		const target = await assertSafeUrl("https://example.com/page");
+		expect(target.url.hostname).toBe("example.com");
+		expect(target.addresses).toEqual([{ address: "93.184.216.34", family: 4 }]);
+	});
+
+	it("pins IP literals as the address set without DNS", async () => {
+		const target = await assertSafeUrl("http://93.184.216.34/page");
+		expect(target.addresses).toEqual([{ address: "93.184.216.34", family: 4 }]);
+	});
+});
+
+describe("pinnedLookup", () => {
+	it("answers every lookup with the pinned addresses, whatever hostname it is asked for", async () => {
+		const lookup = pinnedLookup([{ address: "93.184.216.34", family: 4 }]);
+		await new Promise<void>((resolve) => {
+			// Simulated rebinding: after validation, DNS now maps the name to a
+			// different address — the pinned lookup must ignore it.
+			lookup("attacker.example.com", {}, (err, result) => {
+				expect(err).toBeNull();
+				expect(result).toEqual([{ address: "93.184.216.34", family: 4 }]);
+				resolve();
+			});
+		});
 	});
 });

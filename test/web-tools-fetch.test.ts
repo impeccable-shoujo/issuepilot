@@ -2,6 +2,7 @@
 
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { TextContent } from "@earendil-works/pi-ai";
+import { Agent } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchTool } from "../src/web-tools/fetch.ts";
 
@@ -192,5 +193,17 @@ describe("fetch tool", () => {
 		expect(result.isError).toBe(true);
 		expect(textOf(result)).toContain("private or reserved");
 		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it("hands every HTTP call a dispatcher pinned to the verified addresses", async () => {
+		const fetchMock = vi.fn(async () => makeResponse("<p>ok</p>"));
+		vi.stubGlobal("fetch", fetchMock);
+		const result = await callFetch({ url: "https://example.com/page" });
+		expect(result.isError).toBeUndefined();
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		// The dispatcher pins the resolution result the guard validated, so a
+		// post-check rebind of the hostname cannot move the socket elsewhere.
+		const init = fetchMock.mock.calls[0][1] as { dispatcher?: { connect: { lookup: unknown } } };
+		expect(init.dispatcher).toBeInstanceOf(Agent);
 	});
 });

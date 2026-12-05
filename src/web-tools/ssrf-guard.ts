@@ -2,12 +2,24 @@
  * SSRF guard for the web tools: validates URLs before requests and blocks
  * addresses that resolve into private or reserved networks, so the agent cannot
  * be talked into probing internal services or cloud metadata endpoints.
+ *
+ * Validation and connection use the same DNS result: assertSafeUrl returns the
+ * resolved address set, and pinnedLookup feeds it to the HTTP client so a
+ * later rebind of the hostname cannot redirect the socket.
  */
 
 import { lookup } from "node:dns/promises";
+import type { LookupAddress } from "node:dns";
 
 /** Maximum number of redirect hops fetch follows on its own. */
 export const MAX_REDIRECTS = 5;
+
+/** A URL that passed the guard, together with the addresses it resolved to. */
+export interface SafeTarget {
+	url: URL;
+	/** Every address the hostname resolved to during validation. */
+	addresses: LookupAddress[];
+}
 
 // Blocked IPv4 ranges: [network, prefix bits]. Covers loopback, private,
 // link-local (including the cloud metadata endpoint 169.254.169.254),
@@ -108,11 +120,25 @@ function ipToBigInt(network: string): bigint | undefined {
 }
 
 /**
+ * A net-style lookup function that answers with the addresses captured during
+ * validation, whatever hostname it is asked for. Fed into the HTTP client's
+ * connect options, it pins the connection to the verified address set: after
+ * the check, DNS can rebind freely and the socket still opens the same IP.
+ */
+export function pinnedLookup(addresses: LookupAddress[]) {
+	return (_hostname: string, _options: unknown, callback: (err: Error | null, address: LookupAddress[] | string) => void): void => {
+		callback(null, addresses);
+	};
+}
+
+/**
  * Validate a raw URL for fetching: only http/https, a non-empty public host,
  * and every address the hostname resolves to must be outside private networks.
- * Throws with a message meant to be surfaced to the model.
+ * Returns the URL plus the resolved addresses so the caller can pin them into
+ * the connection (see pinnedLookup). Throws with a message meant to be
+ * surfaced to the model.
  */
-export async function assertSafeUrl(raw: string): Promise<URL> {
+export async function assertSafeUrl(raw: string): Promise<SafeTarget> {
 	let url: URL;
 	try {
 		url = new URL(raw);
@@ -131,14 +157,16 @@ export async function assertSafeUrl(raw: string): Promise<URL> {
 		throw new Error("Blocked URL: localhost is not allowed");
 	}
 	// IP literals are checked directly so a private literal is blocked even if
-	// the resolver is unavailable or lies.
+	// the resolver is unavailable or lies; the literal itself is the pinned
+	// address set, since there is nothing to resolve.
 	if (hostname.includes(":") || parseIPv4(hostname) !== undefined) {
 		if (isPrivateAddress(hostname)) {
 			throw new Error(`Blocked URL: private or reserved address (${hostname})`);
 		}
+		return { url, addresses: [{ address: hostname, family: hostname.includes(":") ? 6 : 4 }] };
 	}
 
-	let addresses;
+	let addresses: LookupAddress[];
 	try {
 		addresses = await lookup(hostname, { all: true });
 	} catch (err) {
@@ -155,5 +183,5 @@ export async function assertSafeUrl(raw: string): Promise<URL> {
 			);
 		}
 	}
-	return url;
+	return { url, addresses };
 }
