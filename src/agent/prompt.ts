@@ -44,8 +44,11 @@ ${issue.body || "(no description)"}${comments}
 
 ${GUIDELINES}
 
-End your final message with exactly one of these lines:
+End your final message with exactly one of these lines as its last line (a RESULT line anywhere else is ignored):
 RESULT: FIXED <one sentence describing the change>
 RESULT: CANNOT_REPRODUCE <why the bug could not be reproduced>
-RESULT: BLOCKED <what blocks the fix; when it applies, say "needs a design decision" or "pre-existing failure">`;
+RESULT: BLOCKED <category> <one sentence explaining what blocks the fix>
+  - BLOCKED design: the fix needs a design decision a human must make
+  - BLOCKED pre-existing: the failure predates your change
+  - BLOCKED other: any other blocker`;
 }

@@ -115,19 +115,9 @@ function lastAssistantText(session: WorkerSession): string {
 	return "";
 }
 
-/** Classify an agent-reported BLOCKED reason into the canonical taxonomy. */
-function blockedCategory(reason: string): FailureCategory {
-	const text = reason.toLowerCase();
-	if (text.includes("design")) return "needs_design_decision";
-	if (text.includes("pre-existing") || text.includes("preexisting") || text.includes("already failing")) {
-		return "pre_existing_failure";
-	}
-	return "other";
-}
-
 function failureCategory(outcome: AgentOutcome): FailureCategory {
 	if (outcome.kind === "cannot_reproduce") return "cannot_reproduce";
-	if (outcome.kind === "blocked") return blockedCategory(outcome.reason);
+	if (outcome.kind === "blocked") return outcome.category;
 	return "other";
 }
 

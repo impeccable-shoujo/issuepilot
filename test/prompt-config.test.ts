@@ -63,16 +63,43 @@ describe("outcome parsing", () => {
 		expect(outcome).toEqual({ kind: "fixed", summary: "guard empty input in parser" });
 	});
 
-	it("takes the last RESULT line when repeated", () => {
-		const outcome = parseOutcome("RESULT: FIXED first attempt\nRESULT: BLOCKED tests fail");
-		expect(outcome).toEqual({ kind: "blocked", reason: "tests fail" });
+	it("ignores RESULT lines that are not the final non-empty line", () => {
+		expect(parseOutcome("RESULT: FIXED first attempt\nsome trailing prose")).toEqual({ kind: "no_result" });
+		expect(parseOutcome("RESULT: FIXED mid-text verdict\n\nthat I then reconsider")).toEqual({ kind: "no_result" });
+		expect(parseOutcome("no marker here")).toEqual({ kind: "no_result" });
+		expect(parseOutcome("")).toEqual({ kind: "no_result" });
 	});
 
-	it("parses cannot_reproduce and missing markers", () => {
+	it("parses cannot_reproduce and blank messages", () => {
 		expect(parseOutcome("RESULT: CANNOT_REPRODUCE no failing test found")).toEqual({
 			kind: "cannot_reproduce",
 			reason: "no failing test found",
 		});
-		expect(parseOutcome("no marker here")).toEqual({ kind: "no_result" });
+	});
+
+	it("parses BLOCKED with its machine-readable category token", () => {
+		expect(parseOutcome("RESULT: BLOCKED design the public API shape needs a human decision")).toEqual({
+			kind: "blocked",
+			reason: "the public API shape needs a human decision",
+			category: "needs_design_decision",
+		});
+		expect(parseOutcome("RESULT: BLOCKED pre-existing the build script fails without my change")).toEqual({
+			kind: "blocked",
+			reason: "the build script fails without my change",
+			category: "pre_existing_failure",
+		});
+		expect(parseOutcome("RESULT: BLOCKED other rate limits prevent verification")).toEqual({
+			kind: "blocked",
+			reason: "rate limits prevent verification",
+			category: "other",
+		});
+	});
+
+	it("degrades a BLOCKED line without a category token to other", () => {
+		expect(parseOutcome("RESULT: BLOCKED needs a design decision on the public API")).toEqual({
+			kind: "blocked",
+			reason: "needs a design decision on the public API",
+			category: "other",
+		});
 	});
 });
