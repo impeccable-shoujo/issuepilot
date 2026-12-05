@@ -1,0 +1,73 @@
+# IssuePilot 改进计划
+
+> 评审日期：2026-12-05
+> 基线状态：`tsc --noEmit` 通过；13 个测试文件 / 99 个用例全部通过（commit `54880a4`）。
+> 使用方式：每完成一项，将该项的 `- [ ]` 改为 `- [x]`，并在“完成记录”表格里追加一行。
+
+## 高优先级
+
+- [ ] **1. worker 交付前验证全量测试套件**
+  - 现状：push 前只有 repro 重跑（`src/worker.ts` 交付分支），"full suite passes" 完全依赖 agent 自觉；`src/runs.ts` 中 `tests_failed`、`gate_blocked` 两个失败分类在代码中无产生路径（死条目）。
+  - 目标：push 前由 worker 尝试运行项目测试命令（从 `package.json` 的 `test` script 探测）；失败时阻断 PR 并归类为 `tests_failed`，或在明确配置下降级为记录证据。
+  - 验收：worker 集成测试覆盖“套件失败 → 不开 PR → 分类为 tests_failed”。
+
+- [ ] **2. git push 的 token 不再出现在进程 argv**
+  - 现状：`src/git.ts` 的 `pushAuthArgs` 把 `http.extraheader=AUTHORIZATION: basic ...` 放进 `execFile` 参数，`ps`、崩溃转储、git trace 均可泄露。
+  - 目标：token 改为通过环境变量 + 一次性 credential helper（或 `GIT_ASKPASS`）注入子进程环境；同时加 `GIT_TERMINAL_PROMPT=0` 防交互挂起。
+  - 验收：`pushBranch` 调用参数中不含 token；git 集成测试仍通过。
+
+- [ ] **3. README 与 package.json 对齐 + CLI 可执行性**
+  - 现状：README 使用 `npm start -- run ...`，但 `package.json` 无 `start` script；`bin` 指向 `src/cli.ts` 但文件无 shebang，Unix 全局安装会失败。
+  - 目标：`package.json` 增加 `"start": "node src/cli.ts"`；`src/cli.ts` 顶部加 `#!/usr/bin/env node`；核对 README 其余命令均可用。
+  - 验收：`npm start -- --help` 正常输出 usage。
+
+## 中优先级
+
+- [ ] **4. 明确 safety gate 定位并推进容器隔离**
+  - 现状：`src/safety/gate.ts` 是字符串匹配（`node -e`、写脚本再执行、base64 管道均可绕过）；Dockerfile 只是部署镜像，agent 与 worker 同进程同环境。
+  - 目标：README 注明 gate 为 best-effort 速度 bump；路线图中把“agent 在隔离容器中执行（repro 执行与 bash 工具同样隔离）”列为 P2 前置项。
+  - 验收：README 更新 + 路线图条目落地（容器隔离实现为独立任务）。
+
+- [ ] **5. SSRF DNS rebinding TOCTOU 缓解**
+  - 现状：`src/web-tools/ssrf-guard.ts` 先 `lookup` 校验、`fetch` 再自行重新解析，两次解析之间可被 rebinding 换 IP。
+  - 目标：使用 undici 自定 `connect.lookup` 复用校验时解析的地址，或文档化残余风险并列入容器隔离的缓解清单。
+  - 验收：fetch 测试覆盖“校验与请求使用同一解析结果”或 README 有明确风险说明。
+
+- [ ] **6. repro 脚本降权执行**
+  - 现状：`src/repro.ts` 以 worker 全权限执行无信任脚本，可改写 worktree、读 worker 环境。
+  - 目标：短期在 run record / README 记录该风险；长期随任务 4 移入隔离容器执行。
+  - 验收：风险已文档化；容器隔离完成后此处更新为容器内执行。
+
+- [ ] **7. 超时后禁止进入交付路径**
+  - 现状：`src/worker.ts` 中 `session.abort()` 若使 `session.prompt` 正常返回，流程仍会 parseOutcome → 可能交付半成品。
+  - 目标：prompt 返回后先检查 `timedOut` 标志，超时一律走 failure 路径，不解析 outcome。
+  - 验收：worker 测试新增“abort 后 prompt 正常返回 → 状态为 failed/budget，不开 PR”。
+
+## 低优先级
+
+- [ ] **8. 测试分层提速**
+  - 现状：git/repro 集成测试跑真实 git 操作，单文件 32–38s，全套 45s。
+  - 目标：纯逻辑测试（parseOutcome、gate、diffguard、usage）与集成测试分层，提供 `npm run test:fast`（只跑逻辑层）供快速迭代。
+  - 验收：`test:fast` 在 10s 内通过。
+
+- [ ] **9. 收紧 RESULT 契约**
+  - 现状：`parseOutcome` 匹配最终消息任意位置的 `RESULT:` 行（取最后一个）。
+  - 目标：只接受最后一行的 RESULT，或迁移为结构化输出；`blockedCategory` 关键词分类改为 RESULT 机器可读类别。
+  - 验收：prompt 与 parseOutcome 同步更新，测试覆盖中间行 RESULT 被忽略。
+
+- [ ] **10. 引入 lint/format**
+  - 现状：无 ESLint/Biome/Prettier 配置。
+  - 目标：接入 Biome（或 ESLint+Prettier），`npm run check` 串联 lint，修掉存量告警。
+  - 验收：`npm run check` 包含 lint 且通过。
+
+## 路线图顺序调整
+
+- [ ] **11. 先做 P3 eval harness，再做 P2 webhook 常驻**
+  - 理由：`src/runs.ts` 数据层已就绪，eval 只差读取/聚合，可先量化“失败纪律是否模型相关”，验证 fix 质量后再投入常驻基础设施。
+  - 验收：`issuepilot eval` 命令落地，输出 PR 打开率与失败分布报告。
+
+## 完成记录
+
+| 日期 | 条目 | commit | 备注 |
+|---|---|---|---|
+| | | | |
