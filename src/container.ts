@@ -20,14 +20,51 @@ const WORK_MOUNT = "/work";
 const KEEP_ALIVE = "while :; do sleep 3600; done";
 /** A command must not run longer than this inside the container. */
 const MAX_EXEC_MS = 10 * 60 * 1000;
+/** A captured command (file ops, search) defaults to this output cap. */
+export const DEFAULT_RUN_MAX_BYTES = 8 * 1024 * 1024;
+/** Default wall clock for one captured command; callers with long jobs pass their own. */
+const DEFAULT_RUN_TIMEOUT_MS = 60_000;
 
 /** Child-process surface used by the executor; injectable for tests. */
 export type SpawnFn = typeof spawn;
+
+export interface ContainerRunOptions {
+	/** Wall-clock cap; the child is killed and the exit code is 124 when hit. */
+	timeoutMs?: number;
+	/** Text piped into the command's stdin (closed after writing). */
+	input?: string;
+	/** Stop collecting stdout beyond this many bytes; execution continues. */
+	maxBytes?: number;
+	/** Aborting kills the child and resolves with code 143. */
+	signal?: AbortSignal;
+}
+
+export interface ContainerRunResult {
+	exitCode: number;
+	/** stdout bytes up to `maxBytes`; binary-safe for `cat`-style file reads. */
+	stdout: Buffer;
+	stderr: string;
+	/** The byte cap cut stdout short; there was more output than reported. */
+	truncated?: boolean;
+	/** The wall-clock cap killed the command before it finished. */
+	timedOut?: boolean;
+}
+
+/**
+ * Run one command as raw argv inside the container and capture its output.
+ * No shell is involved unless the command itself is `sh -c ...`, so paths and
+ * patterns arrive verbatim; stdin carries content, never argv.
+ */
+export type ContainerRun = (command: string[], options?: ContainerRunOptions) => Promise<ContainerRunResult>;
 
 export interface RunningContainer {
 	containerId: string;
 	/** BashOperations-compatible executor routed into the container. */
 	exec: BashOperations["exec"];
+	/** Captured argv runner for file operations and search. */
+	run: ContainerRun;
+	/** Best search binary inside the image: rg (preferred) or grep fallback. */
+	searchTool: "rg" | "grep";
 	stop: () => Promise<void>;
 }
 
@@ -43,6 +80,20 @@ export function dockerExecArgs(containerId: string, command: string, env: NodeJS
 		if (value !== undefined && value !== "") args.push("-e", `${key}=${value}`);
 	}
 	return [...args, containerId, "sh", "-c", command];
+}
+
+/**
+ * `docker exec` arguments for one raw-argv command: no shell wrapping, env
+ * inline. Pure; testable. Anything passed here reaches the container process
+ * exactly as given, so this builder is only used for worker-controlled argv.
+ * `interactive` attaches the caller's stdin (-i) so stdin-piped writes land.
+ */
+export function dockerArgvExecArgs(containerId: string, command: string[], env: NodeJS.ProcessEnv | undefined, interactive = false): string[] {
+	const args = ["exec", ...(interactive ? ["-i"] : []), "--workdir", WORK_MOUNT];
+	for (const [key, value] of Object.entries(env ?? {})) {
+		if (value !== undefined && value !== "") args.push("-e", `${key}=${value}`);
+	}
+	return [...args, containerId, ...command];
 }
 
 /** Spawn `docker` and collect stdout; rejects on non-zero exit. */
@@ -94,9 +145,82 @@ export function createContainerExec(containerId: string, spawnFn: SpawnFn = spaw
 		});
 }
 
+/** Build the captured argv runner for one running container. */
+export function createContainerRun(containerId: string, spawnFn: SpawnFn = spawn): ContainerRun {
+	return (command, options = {}) =>
+		new Promise<ContainerRunResult>((resolve, reject) => {
+			const maxBytes = options.maxBytes ?? DEFAULT_RUN_MAX_BYTES;
+			const interactive = options.input !== undefined;
+			const child = spawnFn("docker", dockerArgvExecArgs(containerId, command, undefined, interactive), {
+				stdio: interactive ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
+			});
+			let settled = false;
+			let timedOut = false;
+			let truncated = false;
+			let bytes = 0;
+			const stdout: Buffer[] = [];
+			let stderr = "";
+			let abortListener: (() => void) | undefined;
+			const finish = (exitCode: number) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				if (abortListener) options.signal?.removeEventListener("abort", abortListener);
+				resolve({
+					exitCode,
+					stdout: Buffer.concat(stdout),
+					stderr,
+					...(truncated ? { truncated: true } : {}),
+					...(timedOut ? { timedOut: true } : {}),
+				});
+			};
+			const timer = setTimeout(() => {
+				timedOut = true;
+				child.kill();
+			}, options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS);
+			if (options.signal) {
+				abortListener = () => {
+					timedOut = false;
+					child.kill();
+				};
+				options.signal.addEventListener("abort", abortListener, { once: true });
+			}
+			if (options.input !== undefined) {
+				child.stdin?.end(options.input);
+				child.stdin?.on("error", () => undefined);
+			}
+			child.stdout?.on("data", (data: Buffer) => {
+				if (bytes >= maxBytes) {
+					truncated = true;
+					return;
+				}
+				bytes += data.length;
+				stdout.push(data);
+			});
+			child.stderr?.on("data", (data: Buffer) => {
+				if (stderr.length < 64 * 1024) stderr += data.toString("utf8");
+			});
+			child.on("error", (error) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				if (abortListener) options.signal?.removeEventListener("abort", abortListener);
+				reject(error);
+			});
+			child.on("close", (code) => {
+				if (settled) return;
+				// Timeout kills map to 124 to match the host runners' timeout
+				// convention; other null codes (abort, signals) map to 143.
+				finish(timedOut ? 124 : code === null ? 143 : code);
+			});
+		});
+}
+
 /**
  * Start one container for a run: image + worktree mount + keep-alive. Best-
- * effort `safe.directory` fix so git trusts the mounted (different-uid) repo.
+ * effort `safe.directory` fix so git trusts the mounted (different-uid) repo,
+ * and a best-effort probe for ripgrep so the search tool knows whether the
+ * image's grep is `rg` or plain `grep`.
  */
 export async function startContainer(options: {
 	image: string;
@@ -107,16 +231,27 @@ export async function startContainer(options: {
 	capture?: (args: string[]) => Promise<string>;
 }): Promise<RunningContainer> {
 	const capture = options.capture ?? dockerCapture;
+	const spawnFn = options.spawnFn;
 	const containerId = await capture(dockerRunArgs(options.image, options.name, options.worktree));
 	if (!containerId) throw new Error(`docker run produced no container id for ${options.image}`);
+	const run = createContainerRun(containerId, spawnFn);
 	try {
 		await capture(["exec", containerId, "sh", "-c", "git config --global --add safe.directory /work"]);
 	} catch {
 		// Images without git are fine; the fix is best-effort.
 	}
+	let searchTool: "rg" | "grep" = "grep";
+	try {
+		const probe = await capture(["exec", containerId, "sh", "-c", "command -v rg >/dev/null 2>&1 && echo yes || echo no"]);
+		if (probe === "yes") searchTool = "rg";
+	} catch {
+		// Probe failure falls back to grep.
+	}
 	return {
 		containerId,
-		exec: createContainerExec(containerId, options.spawnFn),
+		exec: createContainerExec(containerId, spawnFn),
+		run,
+		searchTool,
 		stop: async () => {
 			await capture(["rm", "-f", options.name]).catch(() => undefined);
 		},

@@ -5,12 +5,12 @@
  * on the agent's self-report.
  */
 
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+import { type CommandRunner, type CommandRunResult, hostCommandRunner } from "./command-run.ts";
 import { checkoutBranch, checkoutCommit } from "./git.ts";
 import type { ReproEvidence } from "./runs.ts";
 
@@ -20,11 +20,6 @@ const REPRO_TIMEOUT_MS = 120_000;
 export type ReproVerification =
 	| { ok: true; evidence: ReproEvidence }
 	| { ok: false; reason: string };
-
-interface RunResult {
-	code: number;
-	output: string;
-}
 
 /** Interpreter command for a repro script; undefined for unsupported types. */
 function reproCommand(script: string): string[] | undefined {
@@ -48,36 +43,19 @@ function reproCommand(script: string): string[] | undefined {
  * output tail. A non-zero exit is a result, not an error: the base run is
  * supposed to fail.
  */
-function runRepro(command: string[], cwd: string): Promise<RunResult> {
-	return new Promise((resolve) => {
-		execFile(
-			command[0],
-			command.slice(1),
-			{ cwd, timeout: REPRO_TIMEOUT_MS, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
-			(error, stdout, stderr) => {
-				const killed = error !== null && "killed" in error && error.killed === true;
-				const code = killed ? 124 : typeof error?.code === "number" ? error.code : error ? 1 : 0;
-				const combined = `${stdout}\n${stderr}`.trim();
-				const output = killed
-					? `${combined.slice(-1500)}\n[timed out after ${REPRO_TIMEOUT_MS / 1000}s]`.trim()
-					: combined.slice(-1500);
-				resolve({ code, output });
-			},
-		);
-	});
-}
-
-function summarizeRun(run: RunResult): string {
+function summarizeRun(run: CommandRunResult): string {
 	return `exit ${run.code}${run.output ? `\n${run.output}` : ""}`;
 }
 
 /**
  * Verify reproduction evidence for a committed fix. The worktree must be clean
  * and on the fix branch; on return it is on the fix branch again regardless of
- * the verdict.
+ * the verdict. The runner decides where the untrusted script executes: the
+ * host worktree by default, or the run's container when one is active.
  */
-export async function verifyReproduction(options: { worktree: string; base: string; branch: string }): Promise<ReproVerification> {
+export async function verifyReproduction(options: { worktree: string; base: string; branch: string; run?: CommandRunner }): Promise<ReproVerification> {
 	const { worktree, base, branch } = options;
+	const runRepro: CommandRunner = options.run ?? hostCommandRunner(worktree);
 
 	let entries: string[];
 	try {
@@ -92,7 +70,7 @@ export async function verifyReproduction(options: { worktree: string; base: stri
 	const command = reproCommand(script);
 	if (!command) return { ok: false, reason: `unsupported repro script type: ${scriptName}` };
 
-	const fixRun = await runRepro(command, worktree);
+	const fixRun = await runRepro(command, REPRO_TIMEOUT_MS);
 	if (fixRun.code !== 0) {
 		return { ok: false, reason: `repro script failed on the fixed code (exit ${fixRun.code})\n${fixRun.output.slice(-800)}` };
 	}
@@ -103,12 +81,12 @@ export async function verifyReproduction(options: { worktree: string; base: stri
 	await copyFile(join(worktree, script), tempCopy);
 
 	await checkoutCommit(worktree, base);
-	let baseRun: RunResult;
+	let baseRun: CommandRunResult;
 	try {
 		// The base commit does not track the script, so its directory may be gone.
 		await mkdir(join(worktree, ".issuepilot"), { recursive: true });
 		await copyFile(tempCopy, join(worktree, script));
-		baseRun = await runRepro(command, worktree);
+		baseRun = await runRepro(command, REPRO_TIMEOUT_MS);
 	} finally {
 		// Remove our untracked copy before switching back: git refuses to
 		// check out a branch over an untracked file it also tracks.

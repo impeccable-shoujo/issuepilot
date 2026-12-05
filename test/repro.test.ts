@@ -111,4 +111,30 @@ describe("reproduction verification", () => {
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.reason).toContain("unsupported repro script type");
 	});
+
+	it("routes the repro script through an injected runner (container mode)", async () => {
+		const { dir, base, branch } = await makeRepo({ stats: FIXED_STATS, repro: REPRO_CJS });
+		const runs: Array<{ command: string[]; timeoutMs: number }> = [];
+		const run = async (command: string[], timeoutMs: number) => {
+			runs.push({ command, timeoutMs });
+			// Simulate the container executing the script: fail like the base, pass like the fix.
+			const isBase = runs.length === 2;
+			return { code: isBase ? 1 : 0, output: isBase ? "repro failed" : "repro passed" };
+		};
+
+		const result = await verifyReproduction({ worktree: dir, base, branch, run });
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.evidence.script).toBe(".issuepilot/repro.cjs");
+			expect(result.evidence.fixRun).toBe("exit 0\nrepro passed");
+			expect(result.evidence.baseRun).toBe("exit 1\nrepro failed");
+		}
+		// Both runs carry the interpreter command plus the wall-clock cap.
+		expect(runs.map((entry) => entry.command)).toEqual([
+			["node", ".issuepilot/repro.cjs"],
+			["node", ".issuepilot/repro.cjs"],
+		]);
+		expect(runs.every((entry) => entry.timeoutMs > 0)).toBe(true);
+	});
 });

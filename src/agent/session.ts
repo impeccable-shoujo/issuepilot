@@ -8,6 +8,9 @@ import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import {
 	createAgentSession,
 	createBashToolDefinition,
+	createEditToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
 	DefaultResourceLoader,
 	getAgentDir,
 	type InlineExtension,
@@ -17,6 +20,8 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { RunConfig } from "../config.ts";
+import type { ContainerRun } from "../container.ts";
+import { createContainerFileTools } from "../container-fs.ts";
 import { type SafetyGateState, safetyGateExtension } from "../safety/extension.ts";
 import type { TokenRates } from "../usage.ts";
 import { ratesFromModelCost } from "../usage.ts";
@@ -33,22 +38,38 @@ export interface CreatedSession {
 const TOOL_SET = ["read", "bash", "edit", "write", "grep", "todo"] as const;
 
 /**
- * Tool wiring: when a container-backed executor is provided, the built-in bash
- * tool is swapped for one with the same schema but custom operations — the
- * agent sees an identical tool while its commands run inside the container.
+ * The container surface the session's tools run through. `exec` backs the
+ * bash twin; `run` backs the file operations and search; `searchTool` says
+ * which search binary the image ships.
+ */
+export interface ContainerRuntime {
+	exec: BashOperations["exec"];
+	run: ContainerRun;
+	searchTool: "rg" | "grep";
+}
+
+/**
+ * Tool wiring: when a container runtime is provided, the built-in file tools
+ * (bash, read, edit, write, grep) are swapped for twins with identical schemas
+ * whose operations execute inside the container — the agent sees the same
+ * tools while every byte it touches stays on the container side of the mount.
  */
 export function resolveToolWiring(
 	cwd: string,
-	bashOperations: BashOperations | undefined,
+	containerRuntime: ContainerRuntime | undefined,
 ): { tools: string[]; excludeTools: string[] | undefined; customTools: ToolDefinition[] | undefined } {
-	if (!bashOperations) return { tools: [...TOOL_SET], excludeTools: undefined, customTools: undefined };
-	// The custom bash tool is the SDK's own definition; the loose ToolDefinition
-	// shape only erases its concrete schema/details generics.
-	const bash = createBashToolDefinition(cwd, { operations: bashOperations }) as unknown as ToolDefinition;
+	if (!containerRuntime) return { tools: [...TOOL_SET], excludeTools: undefined, customTools: undefined };
+	// The custom tool definitions are the SDK's own; the loose ToolDefinition
+	// shape only erases their concrete schema/details generics.
+	const fileTools = createContainerFileTools(containerRuntime, cwd);
+	const bash = createBashToolDefinition(cwd, { operations: { exec: containerRuntime.exec } }) as unknown as ToolDefinition;
+	const read = createReadToolDefinition(cwd, { operations: fileTools.readOperations }) as unknown as ToolDefinition;
+	const edit = createEditToolDefinition(cwd, { operations: fileTools.editOperations }) as unknown as ToolDefinition;
+	const write = createWriteToolDefinition(cwd, { operations: fileTools.writeOperations }) as unknown as ToolDefinition;
 	return {
 		tools: [...TOOL_SET],
-		excludeTools: ["bash"],
-		customTools: [bash],
+		excludeTools: ["bash", "read", "edit", "write", "grep"],
+		customTools: [bash, read, edit, write, fileTools.grepTool as unknown as ToolDefinition],
 	};
 }
 
@@ -69,10 +90,10 @@ export async function createFixSession(options: {
 	config: RunConfig;
 	issue: IssueInput;
 	gateState: SafetyGateState;
-	/** Container-backed bash executor; unset uses pi's local shell. */
-	bashOperations?: BashOperations;
+	/** Container-backed tool runtime; unset runs every tool against the local host. */
+	containerRuntime?: ContainerRuntime;
 }): Promise<CreatedSession> {
-	const { cwd, config, issue, gateState, bashOperations } = options;
+	const { cwd, config, issue, gateState, containerRuntime } = options;
 
 	const extensions: InlineExtension[] = [safetyGateExtension(gateState), { name: "issuepilot-web-tools", factory: webToolsExtension, hidden: true }];
 
@@ -109,7 +130,7 @@ export async function createFixSession(options: {
 		retry: { enabled: true, maxRetries: 2 },
 	});
 
-	const wiring = resolveToolWiring(cwd, bashOperations);
+	const wiring = resolveToolWiring(cwd, containerRuntime);
 	const { session } = await createAgentSession({
 		cwd,
 		agentDir: getAgentDir(),

@@ -6,8 +6,8 @@
  */
 
 import { rm } from "node:fs/promises";
-import type { BashOperations } from "@earendil-works/pi-coding-agent";
-import { createFixSession } from "./agent/session.ts";
+import { type ContainerRuntime, createFixSession } from "./agent/session.ts";
+import { type CommandRunner, containerCommandRunner } from "./command-run.ts";
 import type { RunConfig } from "./config.ts";
 import { type RunningContainer, startContainer } from "./container.ts";
 import { checkDiffSurface } from "./diffguard.ts";
@@ -68,9 +68,9 @@ export interface WorkerDeps {
 		defaultBranch: typeof defaultBranch;
 	};
 	/** Worker-side reproduction rerun; injectable so tests run without git or node scripts. */
-	verifyReproduction: (options: { worktree: string; base: string; branch: string }) => Promise<ReproVerification>;
+	verifyReproduction: (options: { worktree: string; base: string; branch: string; run?: CommandRunner }) => Promise<ReproVerification>;
 	/** Worker-side test-suite rerun before delivery; injectable so tests run without npm. */
-	verifySuite: (options: { worktree: string; base: string; branch: string; timeoutMs: number }) => Promise<SuiteVerification>;
+	verifySuite: (options: { worktree: string; base: string; branch: string; timeoutMs: number; run?: CommandRunner }) => Promise<SuiteVerification>;
 	/** Worktree removal; injectable so tests can assert cleanup without touching the filesystem. */
 	removeWorktree: (path: string) => Promise<void>;
 	/** Per-run container lifecycle (ISSUEPILOT_EXEC_IMAGE); injectable so tests never touch docker. */
@@ -81,7 +81,7 @@ export interface WorkerDeps {
 		config: RunConfig;
 		issue: { repo: string; number: number; title: string; body: string; comments: string[] };
 		gateState: SafetyGateState;
-		bashOperations?: BashOperations;
+		containerRuntime?: ContainerRuntime;
 	}) => Promise<CreatedSession>;
 	now: () => number;
 	randomId: () => string;
@@ -229,20 +229,27 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		const base = await deps.git.captureBase(worktree);
 		record.baseCommit = base;
 
-		// Per-task container isolation: when configured, the agent's bash runs
-		// inside a dedicated container with the worktree mounted; the safety
-		// gate stays on as a second layer.
+		// Per-task container isolation: when configured, every tool the session
+		// runs — bash, read, edit, write, grep — executes inside a dedicated
+		// container with the worktree mounted; the safety gate stays on as a
+		// second layer, and the repro/suite reruns run in the container too.
 		if (config.execImage) {
 			container = await deps.startContainer({ image: config.execImage, name: `issuepilot-${record.id}`, worktree });
 			record.containerImage = config.execImage;
 		}
+		const containerRuntime: ContainerRuntime | undefined = container
+			? { exec: container.exec, run: container.run, searchTool: container.searchTool }
+			: undefined;
+		// The rerun evidence path executes untrusted repo content; with a
+		// container active it must not touch the host either.
+		const rerunRunner: CommandRunner | undefined = container ? containerCommandRunner(container.run) : undefined;
 
 		const { session, dispose, rates } = await deps.createSession({
 			cwd: worktree,
 			config,
 			issue: { repo: config.repo, number: issue.number, title: issue.title, body: issue.body, comments: renderComments(issue) },
 			gateState,
-			bashOperations: container ? { exec: container.exec } : undefined,
+			containerRuntime,
 		});
 		created = { session, rates, dispose };
 
@@ -308,7 +315,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			}
 			// Evidence is enforced by rerunning the repro, not by trusting the agent:
 			// it must fail against the base commit and pass on the fix.
-			const repro = await deps.verifyReproduction({ worktree, base, branch });
+			const repro = await deps.verifyReproduction({ worktree, base, branch, run: rerunRunner });
 			if (!repro.ok) {
 				const result = await finish(`Reproduction evidence rejected: ${repro.reason}. No PR opened.`, "no_reproduction_evidence");
 				await comment(
@@ -325,6 +332,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 				base,
 				branch,
 				timeoutMs: config.suiteTimeoutMinutes * 60 * 1000,
+				run: rerunRunner,
 			});
 			if (!suite.ok) {
 				const result = await finish(`Test suite rejected: ${suite.reason}. No PR opened.`, "tests_failed");

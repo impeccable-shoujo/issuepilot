@@ -9,6 +9,7 @@
 import { exec } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { type CommandRunner, type CommandRunResult, formatCommandOutput } from "./command-run.ts";
 import { checkoutBranch, checkoutCommit } from "./git.ts";
 import type { SuiteEvidence } from "./runs.ts";
 
@@ -16,13 +17,6 @@ export type SuiteVerification =
 	/** `evidence` is undefined when the repo has no detectable test script. */
 	| { ok: true; evidence: SuiteEvidence | undefined }
 	| { ok: false; reason: string };
-
-interface RunResult {
-	code: number;
-	output: string;
-}
-
-const OUTPUT_TAIL = 1500;
 
 /** The repo's test script, or undefined when there is no package.json test entry. */
 async function testScript(worktree: string): Promise<string | undefined> {
@@ -40,26 +34,19 @@ async function testScript(worktree: string): Promise<string | undefined> {
 	}
 }
 
-/**
- * Run `npm test` in the repo checkout and capture the exit code plus an output
- * tail. The command is fixed — npm reads the script from package.json itself,
- * so repo content is never interpolated into the worker's command line.
- */
-function runSuite(cwd: string, timeoutMs: number): Promise<RunResult> {
-	return new Promise((resolve) => {
-		exec("npm test", { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
-			const killed = error !== null && "killed" in error && error.killed === true;
-			const code = killed ? 124 : typeof error?.code === "number" ? error.code : error ? 1 : 0;
-			const combined = `${stdout}\n${stderr}`.trim();
-			const output = killed
-				? `${combined.slice(-OUTPUT_TAIL)}\n[timed out]`
-				: combined.slice(-OUTPUT_TAIL);
-			resolve({ code, output });
+/** Host runner: shell exec of the fixed npm command in the worktree. */
+function hostSuiteRunner(cwd: string): CommandRunner {
+	return (command, timeoutMs) =>
+		new Promise((resolve) => {
+			exec(command.join(" "), { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+				const timedOut = error !== null && "killed" in error && error.killed === true;
+				const code = timedOut ? 124 : typeof error?.code === "number" ? error.code : error ? 1 : 0;
+				resolve({ code, output: formatCommandOutput(`${stdout}\n${stderr}`.trim(), timedOut, 1500, timeoutMs) });
+			});
 		});
-	});
 }
 
-function summarizeRun(run: RunResult): string {
+function summarizeRun(run: CommandRunResult): string {
 	return `exit ${run.code}${run.output ? `\n${run.output}` : ""}`;
 }
 
@@ -67,18 +54,27 @@ function summarizeRun(run: RunResult): string {
  * Verify the test suite for a committed fix. The worktree must be clean and on
  * the fix branch; on return it is on the fix branch again regardless of the
  * verdict. Fails closed: a suite that fails on the fix without a base-commit
- * comparison (no test script at base) also rejects the PR.
+ * comparison (no test script at base) also rejects the PR. The runner decides
+ * where the untrusted suite executes: the host worktree by default, or the
+ * run's container when one is active.
  */
 export async function verifySuite(options: {
 	worktree: string;
 	base: string;
 	branch: string;
 	timeoutMs: number;
+	run?: CommandRunner;
 }): Promise<SuiteVerification> {
 	const { worktree, base, branch, timeoutMs } = options;
 	if (!(await testScript(worktree))) return { ok: true, evidence: undefined };
+	const runSuite: CommandRunner = options.run ?? hostSuiteRunner(worktree);
+	// The command is fixed — npm reads the script from package.json itself, so
+	// repo content is never interpolated into the worker's command line. The
+	// host path goes through a shell (npm is a .cmd shim on Windows); the
+	// container path runs argv directly inside the image's PATH.
+	const npmTest = ["npm", "test"];
 
-	const fixRun = await runSuite(worktree, timeoutMs);
+	const fixRun = await runSuite(npmTest, timeoutMs);
 	if (fixRun.code === 0) {
 		return {
 			ok: true,
@@ -89,9 +85,9 @@ export async function verifySuite(options: {
 	// The suite fails on the fix. Compare against the base commit: already red
 	// there means pre-existing; green there means the fix broke it.
 	await checkoutCommit(worktree, base);
-	let baseRun: RunResult | undefined;
+	let baseRun: CommandRunResult | undefined;
 	try {
-		if (await testScript(worktree)) baseRun = await runSuite(worktree, timeoutMs);
+		if (await testScript(worktree)) baseRun = await runSuite(npmTest, timeoutMs);
 	} finally {
 		await checkoutBranch(worktree, branch);
 	}

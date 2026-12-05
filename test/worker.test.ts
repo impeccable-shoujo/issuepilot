@@ -40,7 +40,8 @@ function makeDeps(options: {
 		removed: string[];
 		suites: string[];
 		containers: string[];
-		sessionOptions: Array<{ bashOperations?: unknown }>;
+		sessionOptions: Array<{ containerRuntime?: unknown }>;
+		reproRunners: unknown[];
 	} = {
 		git: [],
 		comments: [],
@@ -50,6 +51,7 @@ function makeDeps(options: {
 		suites: [],
 		containers: [],
 		sessionOptions: [],
+		reproRunners: [],
 	};
 	const deps: WorkerDeps = {
 		createGithubClient: (_repo, token) => {
@@ -92,11 +94,15 @@ function makeDeps(options: {
 			},
 			defaultBranch: async () => "main",
 		},
-		verifyReproduction: async () =>
-			options.repro ?? {
-				ok: true,
-				evidence: { script: ".issuepilot/repro.cjs", baseRun: "exit 1", fixRun: "exit 0" },
-			},
+		verifyReproduction: async (reproOptions) => {
+			calls.reproRunners.push(reproOptions.run);
+			return (
+				options.repro ?? {
+					ok: true,
+					evidence: { script: ".issuepilot/repro.cjs", baseRun: "exit 1", fixRun: "exit 0" },
+				}
+			);
+		},
 		verifySuite: async (suiteOptions) => {
 			calls.suites.push(`${suiteOptions.base} ${suiteOptions.timeoutMs}`);
 			const suite = options.suite;
@@ -119,6 +125,12 @@ function makeDeps(options: {
 					execOptions.onData(Buffer.from(`container: ${_command}`));
 					return { exitCode: 0 };
 				},
+				run: async (command: string[]) => ({
+					exitCode: 0,
+					stdout: Buffer.from(`ran ${command.join(" ")}`),
+					stderr: "",
+				}),
+				searchTool: "grep" as const,
 				stop: async () => {
 					calls.containers.push("stop");
 				},
@@ -145,18 +157,21 @@ beforeEach(() => {
 	process.env.GITHUB_TOKEN = "test-token";
 });
 
-describe("bash tool wiring", () => {
-	it("swaps the built-in bash for a container-backed twin when operations are provided", async () => {
+describe("container tool wiring", () => {
+	it("swaps every file tool for a container-backed twin when a runtime is provided", async () => {
 		const { resolveToolWiring } = await import("../src/agent/session.ts");
 		const plain = resolveToolWiring("C:\\work", undefined);
 		expect(plain.excludeTools).toBeUndefined();
 		expect(plain.customTools).toBeUndefined();
 		expect(plain.tools).toContain("bash");
 
-		const contained = resolveToolWiring("C:\\work", { exec: async () => ({ exitCode: 0 }) });
-		expect(contained.excludeTools).toEqual(["bash"]);
-		expect(contained.customTools?.length).toBe(1);
-		expect((contained.customTools?.at(0) as { name: string } | undefined)?.name).toBe("bash");
+		const contained = resolveToolWiring("C:\\work", {
+			exec: async () => ({ exitCode: 0 }),
+			run: async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" }),
+			searchTool: "grep",
+		});
+		expect(contained.excludeTools).toEqual(["bash", "read", "edit", "write", "grep"]);
+		expect(contained.customTools?.map((tool) => (tool as { name: string }).name)).toEqual(["bash", "read", "edit", "write", "grep"]);
 	});
 });
 
@@ -173,6 +188,8 @@ describe("worker pipeline", () => {
 		expect(result.record.failureCategory).toBeUndefined();
 		expect(result.record.baseCommit).toBe("base-sha");
 		expect(result.record.reproEvidence).toEqual({ script: ".issuepilot/repro.cjs", baseRun: "exit 1", fixRun: "exit 0" });
+		// Without a container, evidence reruns execute on the host.
+		expect(calls.reproRunners[0]).toBeUndefined();
 		expect(result.prUrl).toBe("https://github.com/owner/repo/pull/7");
 		expect(result.record.costUsd).toBeCloseTo(0.1);
 		expect(calls.git.some((entry) => entry.startsWith("commit #42"))).toBe(true);
@@ -270,8 +287,10 @@ describe("worker pipeline", () => {
 		const started = calls.containers.find((entry) => entry.startsWith("start node:24-slim issuepilot-"));
 		expect(started).toBeDefined();
 		expect(started?.includes(" work/")).toBe(true);
-		// The session must receive a container-backed bash executor.
-		expect(calls.sessionOptions[0]?.bashOperations).toBeDefined();
+		// The session must receive the container-backed tool runtime.
+		expect(calls.sessionOptions[0]?.containerRuntime).toBeDefined();
+		// Evidence reruns (untrusted code) route into the container too.
+		expect(calls.reproRunners[0]).toBeDefined();
 		expect(calls.containers.filter((entry) => entry === "stop").length).toBe(1);
 	});
 
@@ -301,7 +320,7 @@ describe("worker pipeline", () => {
 		expect(result.record.status).toBe("pr_opened");
 		expect(result.record.containerImage).toBeUndefined();
 		expect(calls.containers.length).toBe(0);
-		expect(calls.sessionOptions[0]?.bashOperations).toBeUndefined();
+		expect(calls.sessionOptions[0]?.containerRuntime).toBeUndefined();
 	});
 
 	it("classifies blocked reasons from the machine-readable category token", async () => {

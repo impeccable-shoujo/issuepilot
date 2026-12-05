@@ -10,7 +10,8 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createContainerExec, dockerExecArgs, dockerRunArgs, startContainer } from "../src/container.ts";
+import { createContainerExec, createContainerRun, dockerArgvExecArgs, dockerExecArgs, dockerRunArgs, startContainer } from "../src/container.ts";
+import { createContainerFileTools } from "../src/container-fs.ts";
 
 describe("docker argument builders", () => {
 	it("builds run args with name, worktree mount, workdir, and keep-alive", () => {
@@ -37,19 +38,121 @@ describe("docker argument builders", () => {
 	it("builds exec args without env flags when env is empty", () => {
 		expect(dockerExecArgs("cid123", "ls", {})).toEqual(["exec", "--workdir", "/work", "cid123", "sh", "-c", "ls"]);
 	});
+
+	it("builds argv exec args without a shell wrapper", () => {
+		expect(dockerArgvExecArgs("cid123", ["node", "script.cjs", "--flag"], undefined)).toEqual([
+			"exec",
+			"--workdir",
+			"/work",
+			"cid123",
+			"node",
+			"script.cjs",
+			"--flag",
+		]);
+		// stdin-fed writes attach the caller's stdin.
+		expect(dockerArgvExecArgs("cid123", ["sh", "-c", 'cat > "$1"'], undefined, true).slice(0, 3)).toEqual(["exec", "-i", "--workdir"]);
+	});
 });
 
 /** A fake docker exec child: manual data/close control, kill tracking. */
-function fakeChild() {
-	const child = new EventEmitter() as ChildProcess & { stdout: EventEmitter; stderr: EventEmitter; kill: () => void };
+function fakeChild(withStdin = false) {
+	const child = new EventEmitter() as ChildProcess & {
+		stdout: EventEmitter;
+		stderr: EventEmitter;
+		stdin?: EventEmitter & { write: (data: string) => void; end: () => void };
+		kill: () => void;
+	};
 	child.stdout = new EventEmitter();
 	child.stderr = new EventEmitter();
+	if (withStdin) {
+		const written: string[] = [];
+		const stdin = new EventEmitter() as EventEmitter & { write: (data: string) => void; end: (data?: string) => void };
+		stdin.write = (data: string) => {
+			written.push(data);
+		};
+		stdin.end = (data?: string) => {
+			if (data !== undefined) stdin.write(data);
+			stdin.emit("end");
+		};
+		(child as { stdinWritings: string[] }).stdinWritings = written;
+		child.stdin = stdin;
+	}
 	const state = { killed: false };
 	child.kill = () => {
 		state.killed = true;
 	};
 	return { child, state };
 }
+
+describe("createContainerRun", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("spawns raw argv docker exec and captures stdout and stderr", async () => {
+		const { child } = fakeChild();
+		const spawnFn = vi.fn(() => child);
+		const run = createContainerRun("cid123", spawnFn);
+		const promise = run(["node", "script.cjs", "--flag"]);
+		child.stdout.emit("data", Buffer.from("out"));
+		child.stderr.emit("data", Buffer.from("err"));
+		child.emit("close", 0);
+		const result = await promise;
+		expect(result.exitCode).toBe(0);
+		expect(result.stdout.toString()).toBe("out");
+		expect(result.stderr).toBe("err");
+		expect(result.timedOut).toBeUndefined();
+		expect(spawnFn.mock.calls[0][0]).toBe("docker");
+		expect(spawnFn.mock.calls[0][1]).toEqual(["exec", "--workdir", "/work", "cid123", "node", "script.cjs", "--flag"]);
+	});
+
+	it("pipes input through stdin and ends it", async () => {
+		const { child } = fakeChild(true);
+		const run = createContainerRun("cid123", () => child);
+		const promise = run(["sh", "-c", 'cat > "$1"', "sh", "/work/f.ts"], { input: "content" });
+		child.emit("close", 0);
+		await promise;
+		expect((child as unknown as { stdinWritings: string[] }).stdinWritings).toEqual(["content"]);
+	});
+
+	it("maps a timeout kill to exit code 124 with the timedOut flag", async () => {
+		vi.useFakeTimers();
+		const { child, state } = fakeChild();
+		const run = createContainerRun("cid123", () => child);
+		const promise = run(["hang"], { timeoutMs: 500 });
+		vi.advanceTimersByTime(501);
+		child.emit("close", null);
+		const result = await promise;
+		expect(state.killed).toBe(true);
+		expect(result.exitCode).toBe(124);
+		expect(result.timedOut).toBe(true);
+	});
+
+	it("stops collecting stdout past the byte cap and flags truncation", async () => {
+		const { child } = fakeChild();
+		const run = createContainerRun("cid123", () => child);
+		const promise = run(["cat", "big.bin"], { maxBytes: 5 });
+		child.stdout.emit("data", Buffer.from("12345"));
+		child.stdout.emit("data", Buffer.from("67890"));
+		child.emit("close", 0);
+		const result = await promise;
+		expect(result.stdout.toString()).toBe("12345");
+		expect(result.truncated).toBe(true);
+		expect(result.exitCode).toBe(0);
+	});
+
+	it("kills the child when the abort signal fires", async () => {
+		const { child, state } = fakeChild();
+		const run = createContainerRun("cid123", () => child);
+		const controller = new AbortController();
+		const promise = run(["long"], { signal: controller.signal });
+		controller.abort();
+		child.emit("close", null);
+		const result = await promise;
+		expect(state.killed).toBe(true);
+		expect(result.exitCode).toBe(143);
+	});
+});
 
 describe("createContainerExec", () => {
 	afterEach(() => {
@@ -146,6 +249,42 @@ describe("startContainer (integration, real docker)", { skip: process.env.ISSUEP
 			const result = await container.exec("echo hello && ls /work", "/work", { onData: (data) => chunks.push(data.toString()) });
 			expect(result.exitCode).toBe(0);
 			expect(chunks.join("")).toContain("hello");
+		} finally {
+			await container.stop();
+		}
+	});
+
+	it("runs the file tools end to end inside the container", { timeout: 120_000 }, async () => {
+		const worktree = await mkdtemp(join(tmpdir(), "issuepilot-fs-"));
+		const container = await startContainer({
+			image: "busybox",
+			name: `issuepilot-fs-${Date.now()}`,
+			worktree,
+		});
+		try {
+			expect(container.searchTool).toBe("grep"); // busybox ships no ripgrep
+			const { writeOperations, readOperations, editOperations, grepTool } = createContainerFileTools(container, worktree);
+
+			// write + mkdir, then read back through the container boundary
+			await writeOperations.mkdir(join(worktree, "src"));
+			await writeOperations.writeFile(join(worktree, "src", "hello.ts"), "const x = 'alpha';\nconst y = 'beta';\n");
+			const bytes = await readOperations.readFile(join(worktree, "src", "hello.ts"));
+			expect(bytes.toString()).toContain("alpha");
+			await readOperations.access(join(worktree, "src", "hello.ts"));
+
+			// edit roundtrip: exact replacement applied inside the container
+			const before = (await readOperations.readFile(join(worktree, "src", "hello.ts"))).toString();
+			const after = before.replace("'alpha'", "'gamma'");
+			await editOperations.writeFile(join(worktree, "src", "hello.ts"), after);
+			await expect(readOperations.readFile(join(worktree, "src", "hello.ts"))).resolves.toEqual(Buffer.from(after));
+
+			// grep finds the edited line; paths come back repo-relative
+			const result = await grepTool.execute("t1", { pattern: "gamma" }, undefined, undefined, undefined);
+			const text = (result.content as Array<{ type: string; text: string }>).at(0)?.text ?? "";
+			expect(text).toContain("src/hello.ts:1: const x = 'gamma';");
+
+			// outside-the-worktree arguments are rejected before docker runs
+			await expect(readOperations.readFile(join(worktree, "..", "elsewhere.txt"))).rejects.toThrow("outside the run's worktree");
 		} finally {
 			await container.stop();
 		}

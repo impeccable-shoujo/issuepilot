@@ -126,4 +126,24 @@ describe("suite verification", () => {
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.reason).toContain("the base commit has no test script to compare against");
 	});
+
+	it("routes the suite through an injected runner (container mode) without touching host npm", async () => {
+		const { dir, base, branch } = await makeRepo({ baseRunner: "process.exit(0);\n", fixRunner: 'console.log("fix");\nprocess.exit(0);\n' });
+		const runs: Array<{ command: string[]; timeoutMs: number }> = [];
+		const run = async (command: string[], timeoutMs: number) => {
+			runs.push({ command, timeoutMs });
+			return { code: 0, output: "suite output" };
+		};
+
+		const result = await verifySuite({ worktree: dir, base, branch, timeoutMs: TIMEOUT_MS, run });
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.evidence?.status).toBe("passed");
+			expect(result.evidence?.fixRun).toBe("exit 0\nsuite output");
+		}
+		// Every suite invocation went through the injected runner as raw argv;
+		// a passing fix run short-circuits before the base comparison.
+		expect(runs).toEqual([{ command: ["npm", "test"], timeoutMs: TIMEOUT_MS }]);
+	});
 });
