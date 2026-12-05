@@ -57,6 +57,25 @@ describe("GitHubClient", () => {
 		const client = new GitHubClient("owner/repo", exec);
 		await expect(client.openDraftPr({ branch: "fix", base: "main", title: "t", body: "b" })).rejects.toThrow("no URL");
 	});
+
+	it("returns the existing PR URL when a PR for the branch already exists", async () => {
+		const exec: GhExec = async () => {
+			throw new Error(
+				'gh pr create failed: a pull request for branch "issuepilot/issue-9" into branch "main" already exists:\nhttps://github.com/owner/repo/pull/11',
+			);
+		};
+		const client = new GitHubClient("owner/repo", exec);
+		const url = await client.openDraftPr({ branch: "issuepilot/issue-9", base: "main", title: "t", body: "b" });
+		expect(url).toBe("https://github.com/owner/repo/pull/11");
+	});
+
+	it("still fails for other pr create errors", async () => {
+		const exec: GhExec = async () => {
+			throw new Error("gh pr create failed: network unreachable");
+		};
+		const client = new GitHubClient("owner/repo", exec);
+		await expect(client.openDraftPr({ branch: "fix", base: "main", title: "t", body: "b" })).rejects.toThrow("network");
+	});
 });
 
 describe("rendering helpers", () => {

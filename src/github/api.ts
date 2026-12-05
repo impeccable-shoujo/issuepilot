@@ -87,29 +87,38 @@ export class GitHubClient {
 		await this.exec(this.args("issue", "edit", String(number), "--add-assignee", login));
 	}
 
-	/** Open a draft PR from `branch` into `base`. Returns the PR URL. */
+	/** Open a draft PR from `branch` into `base`. Returns the PR URL. When a
+	 * PR already exists for the branch (reruns force-update the same branch),
+	 * the existing PR is the deliverable and its URL is returned. */
 	async openDraftPr(options: { branch: string; base: string; title: string; body: string }): Promise<string> {
-		const output = await this.exec(
-			[
-				"pr",
-				"create",
-				"--repo",
-				this.repo,
-				"--draft",
-				"--head",
-				options.branch,
-				"--base",
-				options.base,
-				"--title",
-				options.title,
-				"--body-file",
-				"-",
-			],
-			options.body,
-		);
-		const url = output.trim().split("\n").find((line) => line.startsWith("http"));
-		if (!url) throw new Error(`gh pr create returned no URL: ${output.trim()}`);
-		return url;
+		try {
+			const output = await this.exec(
+				[
+					"pr",
+					"create",
+					"--repo",
+					this.repo,
+					"--draft",
+					"--head",
+					options.branch,
+					"--base",
+					options.base,
+					"--title",
+					options.title,
+					"--body-file",
+					"-",
+				],
+				options.body,
+			);
+			const url = output.trim().split("\n").find((line) => line.startsWith("http"));
+			if (!url) throw new Error(`gh pr create returned no URL: ${output.trim()}`);
+			return url;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			const existing = /already exists[\s\S]*?(https:\/\/\S+\/pull\/\d+)/.exec(message)?.[1];
+			if (!existing) throw error;
+			return existing;
+		}
 	}
 }
 
