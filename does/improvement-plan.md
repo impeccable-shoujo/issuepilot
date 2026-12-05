@@ -11,7 +11,7 @@
   - 目标：push 前由 worker 尝试运行项目测试命令（从 `package.json` 的 `test` script 探测）；失败时阻断 PR 并归类为 `tests_failed`，或在明确配置下降级为记录证据。
   - 验收：worker 集成测试覆盖“套件失败 → 不开 PR → 分类为 tests_failed”。
 
-- [ ] **2. git push 的 token 不再出现在进程 argv**
+- [x] **2. git push 的 token 不再出现在进程 argv**（2026-12-05 完成）
   - 现状：`src/git.ts` 的 `pushAuthArgs` 把 `http.extraheader=AUTHORIZATION: basic ...` 放进 `execFile` 参数，`ps`、崩溃转储、git trace 均可泄露。
   - 目标：token 改为通过环境变量 + 一次性 credential helper（或 `GIT_ASKPASS`）注入子进程环境；同时加 `GIT_TERMINAL_PROMPT=0` 防交互挂起。
   - 验收：`pushBranch` 调用参数中不含 token；git 集成测试仍通过。
@@ -71,3 +71,4 @@
 | 日期 | 条目 | commit | 备注 |
 |---|---|---|---|
 | 2026-12-05 | 1. worker 交付前验证全量测试套件 | `3dcead4` | 新增 `src/suite.ts`（`npm test` worker 重跑：fix 失败且 base 通过 → `tests_failed` 阻断；base 也失败 → `pre_existing_failure` 记录证据；无 test script → 跳过；fix 新增套件且失败 → fail-closed）。run record 新增 `suiteEvidence`，配置新增 `ISSUEPILOT_SUITE_TIMEOUT_MINUTES`（默认 10 分钟）。测试 99→107 全部通过 |
+| 2026-12-05 | 2. git push 的 token 不再出现在进程 argv | 本条 commit | `src/git.ts` 移除 `http.extraheader` argv 方案，改为环境变量 + 内联 credential helper（`!f() { ... $ISSUEPILOT_PUSH_TOKEN; }; f`，git 自带 sh 执行，已在本机 `git credential fill` 实证）；新增 `GIT_TERMINAL_PROMPT=0` 防交互挂起；空 helper 先重置已有 helper 防回退到 GUI 提示。新增 `httpsPushConfig` 单测 + credential fill 端到端用例，109/109 通过 |

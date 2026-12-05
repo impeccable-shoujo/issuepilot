@@ -109,7 +109,7 @@ src/
 ├── runs.ts           # run record data layer (run writes, eval will read)
 ├── diffguard.ts      # change-surface caps (150 lines / 5 files) before push
 ├── suite.ts          # worker rerun of the project test suite before push
-├── git.ts            # clone/branch/commit/push plumbing (token via ephemeral http.extraheader)
+├── git.ts            # clone/branch/commit/push plumbing (token via env-scoped credential helper)
 ├── agent/
 │   ├── prompt.ts     # six-phase system prompt + RESULT contract
 │   └── session.ts    # AgentSession wiring: inline extensions, tool set, model runtime

@@ -1,8 +1,9 @@
 /**
  * Git plumbing for the worker: clone a clean copy, create the fix branch,
  * collect the diff, commit, and push. Shell-outs to the git CLI; the push
- * authenticates with a token via an ephemeral `-c http.extraheader` so the
- * token never lands in URLs, config, or logs.
+ * authenticates through a credential helper that prints the token from an
+ * environment variable, so the token never lands on the command line, in
+ * URLs, config, or logs.
  */
 
 import { execFile } from "node:child_process";
@@ -14,6 +15,8 @@ export interface GitOptions {
 	protocol?: "https" | "ssh";
 	/** Working directory for the command. */
 	cwd?: string;
+	/** Extra environment for the git child process (e.g. the push token). */
+	env?: Record<string, string>;
 }
 
 export interface GitChange {
@@ -25,7 +28,7 @@ export interface GitChange {
 
 function run(args: string[], options: GitOptions): Promise<string> {
 	return new Promise((resolve, reject) => {
-		execFile("git", args, { cwd: options.cwd, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+		execFile("git", args, { cwd: options.cwd, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: options.env }, (error, stdout, stderr) => {
 			if (error) {
 				reject(new Error(`git ${args[0]} failed: ${stderr.trim() || error.message}`));
 			} else {
@@ -35,9 +38,24 @@ function run(args: string[], options: GitOptions): Promise<string> {
 	});
 }
 
-function pushAuthArgs(token: string): string[] {
-	const basic = Buffer.from(`x-access-token:${token}`, "utf8").toString("base64");
-	return ["-c", `http.extraheader=AUTHORIZATION: basic ${basic}`];
+/**
+ * Arguments and child environment for an authenticated https push. The token
+ * travels only in the child's environment: the credential helper is a shell
+ * snippet that reads it from there, so it never appears in the git command
+ * line (process listings, crash dumps, error messages). The empty helper
+ * first resets any configured helpers, preventing fallback prompts; terminal
+ * prompts are disabled outright.
+ */
+export function httpsPushConfig(token: string): { args: string[]; env: Record<string, string> } {
+	return {
+		args: [
+			"-c",
+			"credential.helper=",
+			"-c",
+			"credential.helper=!f() { echo username=x-access-token; echo password=$ISSUEPILOT_PUSH_TOKEN; }; f",
+		],
+		env: { GIT_TERMINAL_PROMPT: "0", ISSUEPILOT_PUSH_TOKEN: token },
+	};
 }
 
 function remoteUrl(repo: string, protocol: "https" | "ssh"): string {
@@ -96,8 +114,9 @@ const ISSUEPILOT_BRANCH_PREFIX = "issuepilot/issue-";
  * Push the fix branch to origin. The bot's own branch (`issuepilot/issue-<n>`)
  * is deterministic across reruns, so it is force-updated; the remote branch —
  * and any open PR on it — reflects the latest run instead of piling up dead
- * branches. Other branch names are never force-pushed. https uses a token
- * header; ssh uses the local agent.
+ * branches. Other branch names are never force-pushed. https pushes carry the
+ * token in the child environment (see httpsPushConfig); ssh uses the local
+ * agent.
  */
 export async function pushBranch(dir: string, branch: string, token: string, protocol: "https" | "ssh" = "https"): Promise<void> {
 	const pushArgs = branch.startsWith(ISSUEPILOT_BRANCH_PREFIX)
@@ -107,7 +126,8 @@ export async function pushBranch(dir: string, branch: string, token: string, pro
 		await run(pushArgs, { cwd: dir, token: undefined });
 		return;
 	}
-	await run([...pushAuthArgs(token), ...pushArgs], { cwd: dir, token });
+	const { args, env } = httpsPushConfig(token);
+	await run([...args, ...pushArgs], { cwd: dir, token, env });
 }
 
 /** Read the remote default branch name. */

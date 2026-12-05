@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
-import { captureBase, collectChanges, commitFix, createFixBranch, defaultBranch, pushBranch } from "../src/git.ts";
+import { captureBase, collectChanges, commitFix, createFixBranch, defaultBranch, httpsPushConfig, pushBranch } from "../src/git.ts";
 
 const exec = promisify(execFile);
 
@@ -40,6 +40,33 @@ async function makeClone(): Promise<void> {
 	await git(cloneDir, "config", "user.name", "Test");
 	await git(cloneDir, "update-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
 }
+
+describe("https push config", () => {
+	it("keeps the token out of the command line and in the child environment", () => {
+		const { args, env } = httpsPushConfig("super-secret-token");
+		expect(env.ISSUEPILOT_PUSH_TOKEN).toBe("super-secret-token");
+		expect(env.GIT_TERMINAL_PROMPT).toBe("0");
+		for (const arg of args) {
+			expect(arg).not.toContain("super-secret-token");
+		}
+		const helper = args.find((arg) => arg.startsWith("credential.helper=!"));
+		expect(helper).toBeDefined();
+		expect(helper).toContain("$ISSUEPILOT_PUSH_TOKEN");
+	});
+
+	it("answers git credential fill with the token from the environment", async () => {
+		const { args, env } = httpsPushConfig("fill-probe-token");
+		const output = await new Promise<string>((resolve, reject) => {
+			const child = execFile("git", [...args, "credential", "fill"], { env: { ...process.env, ...env }, timeout: 15_000 }, (error, stdout) => {
+				if (error) reject(error);
+				else resolve(stdout);
+			});
+			child.stdin?.end("protocol=https\nhost=github.com\n\n");
+		});
+		expect(output).toContain("username=x-access-token");
+		expect(output).toContain("password=fill-probe-token");
+	});
+});
 
 describe("git plumbing", () => {
 	it("creates a fix branch and detects, commits changes", async () => {
