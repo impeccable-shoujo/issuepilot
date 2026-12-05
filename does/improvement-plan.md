@@ -6,7 +6,7 @@
 
 ## 高优先级
 
-- [ ] **1. worker 交付前验证全量测试套件**
+- [x] **1. worker 交付前验证全量测试套件**（2026-12-05 完成，commit `3dcead4`）
   - 现状：push 前只有 repro 重跑（`src/worker.ts` 交付分支），"full suite passes" 完全依赖 agent 自觉；`src/runs.ts` 中 `tests_failed`、`gate_blocked` 两个失败分类在代码中无产生路径（死条目）。
   - 目标：push 前由 worker 尝试运行项目测试命令（从 `package.json` 的 `test` script 探测）；失败时阻断 PR 并归类为 `tests_failed`，或在明确配置下降级为记录证据。
   - 验收：worker 集成测试覆盖“套件失败 → 不开 PR → 分类为 tests_failed”。
@@ -70,4 +70,4 @@
 
 | 日期 | 条目 | commit | 备注 |
 |---|---|---|---|
-| | | | |
+| 2026-12-05 | 1. worker 交付前验证全量测试套件 | `3dcead4` | 新增 `src/suite.ts`（`npm test` worker 重跑：fix 失败且 base 通过 → `tests_failed` 阻断；base 也失败 → `pre_existing_failure` 记录证据；无 test script → 跳过；fix 新增套件且失败 → fail-closed）。run record 新增 `suiteEvidence`，配置新增 `ISSUEPILOT_SUITE_TIMEOUT_MINUTES`（默认 10 分钟）。测试 99→107 全部通过 |
