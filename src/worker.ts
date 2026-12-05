@@ -21,7 +21,8 @@ import {
 } from "./git.ts";
 import { GitHubClient, ghExec, prBody, renderComments, type GhIssue } from "./github/api.ts";
 import { verifyReproduction, type ReproVerification } from "./repro.ts";
-import { makeRunId, writeRunRecord, type FailureCategory, type RunRecord } from "./runs.ts";
+import { makeRunId, writeRunRecord, type FailureCategory, type RunRecord, type SuiteEvidence } from "./runs.ts";
+import { verifySuite, type SuiteVerification } from "./suite.ts";
 import type { SafetyGateState } from "./safety/extension.ts";
 import { estimateCostUsd, totalTokens, UsageTracker, type TokenRates, type UsageMessage } from "./usage.ts";
 
@@ -69,6 +70,8 @@ export interface WorkerDeps {
 	};
 	/** Worker-side reproduction rerun; injectable so tests run without git or node scripts. */
 	verifyReproduction: (options: { worktree: string; base: string; branch: string }) => Promise<ReproVerification>;
+	/** Worker-side test-suite rerun before delivery; injectable so tests run without npm. */
+	verifySuite: (options: { worktree: string; base: string; branch: string; timeoutMs: number }) => Promise<SuiteVerification>;
 	/** Worktree removal; injectable so tests can assert cleanup without touching the filesystem. */
 	removeWorktree: (path: string) => Promise<void>;
 	createSession: (options: {
@@ -91,6 +94,7 @@ export const DEFAULT_DEPS: WorkerDeps = {
 	createGithubClient: (repo, token) => new GitHubClient(repo, ghExec(token)),
 	git: { cloneRepo, captureBase, createFixBranch, collectChanges, commitFix, pushBranch, defaultBranch },
 	verifyReproduction,
+	verifySuite,
 	removeWorktree: (path) => rm(path, { recursive: true, force: true }),
 	createSession: createFixSession,
 	now: () => Date.now(),
@@ -190,6 +194,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		outcome: "",
 		prUrl: undefined,
 		reproEvidence: undefined,
+		suiteEvidence: undefined,
 		baseCommit: undefined,
 		branch: undefined,
 		model: config.model,
@@ -307,6 +312,23 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 				return result;
 			}
 			record.reproEvidence = repro.evidence;
+			// Full-suite evidence is enforced by a worker rerun too: a suite that
+			// passed at base and fails on the fix blocks the PR; a suite already
+			// red at base is recorded as pre-existing, not this fix's fault.
+			const suite = await deps.verifySuite({
+				worktree,
+				base,
+				branch,
+				timeoutMs: config.suiteTimeoutMinutes * 60 * 1000,
+			});
+			if (!suite.ok) {
+				const result = await finish(`Test suite rejected: ${suite.reason}. No PR opened.`, "tests_failed");
+				await comment(
+					`IssuePilot stopped: the project test suite fails on the fix.\n\n${suite.reason}\n\nNo PR was opened. The work is on branch \`${branch}\` if a human wants to pick it up.`,
+				);
+				return result;
+			}
+			record.suiteEvidence = suite.evidence ?? undefined;
 			if (config.gitProtocol === "https" && !config.githubToken) {
 				throw new Error("GITHUB_TOKEN is required to push over https; set it or use ISSUEPILOT_GIT_PROTOCOL=ssh");
 			}

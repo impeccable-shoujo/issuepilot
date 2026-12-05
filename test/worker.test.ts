@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { parseOutcome, type WorkerDeps, type WorkerMessage, type WorkerSession } from "../src/worker.ts";
 import { resolveConfig } from "../src/config.ts";
+import type { SuiteEvidence } from "../src/runs.ts";
+import type { SuiteVerification } from "../src/suite.ts";
 import type { SafetyGateState } from "../src/safety/extension.ts";
 import type { TokenRates } from "../src/usage.ts";
 
@@ -28,13 +30,15 @@ function makeDeps(options: {
 	issue?: Record<string, unknown>;
 	rates?: TokenRates | undefined;
 	repro?: { ok: true; evidence: { script: string; baseRun: string; fixRun: string } } | { ok: false; reason: string };
+	suite?: SuiteVerification | ((options: { worktree: string; base: string; branch: string; timeoutMs: number }) => SuiteVerification);
 }) {
-	const calls: { git: string[]; comments: string[]; prs: unknown[]; tokens: string[]; removed: string[] } = {
+	const calls: { git: string[]; comments: string[]; prs: unknown[]; tokens: string[]; removed: string[]; suites: string[] } = {
 		git: [],
 		comments: [],
 		prs: [],
 		tokens: [],
 		removed: [],
+		suites: [],
 	};
 	const deps: WorkerDeps = {
 		createGithubClient: (_repo, token) => {
@@ -82,6 +86,17 @@ function makeDeps(options: {
 				ok: true,
 				evidence: { script: ".issuepilot/repro.cjs", baseRun: "exit 1", fixRun: "exit 0" },
 			},
+		verifySuite: async (suiteOptions) => {
+			calls.suites.push(`${suiteOptions.base} ${suiteOptions.timeoutMs}`);
+			const suite = options.suite;
+			if (typeof suite === "function") return suite(suiteOptions);
+			return (
+				suite ?? {
+					ok: true,
+					evidence: { command: "npm test", status: "passed", fixRun: "exit 0", baseRun: undefined } satisfies SuiteEvidence,
+				}
+			);
+		},
 		removeWorktree: async (path) => {
 			calls.removed.push(path);
 		},
@@ -247,6 +262,83 @@ describe("worker pipeline", () => {
 		expect(calls.git.some((entry) => entry.startsWith("push"))).toBe(false);
 		expect(calls.comments.at(-1)).toContain("reproduction evidence was rejected");
 		expect(calls.comments.at(-1)).toContain("issuepilot/issue-42");
+	});
+
+	it("rejects the delivery and records tests_failed when the suite breaks on the fix", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({
+			session,
+			changes: { dirty: true, stat: " src/x.ts | 2 +" },
+			suite: {
+				ok: false,
+				reason: "test suite passed at the base commit but fails on the fixed code (exit 1)\nboom",
+			},
+		});
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: true });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("failed");
+		expect(result.record.failureCategory).toBe("tests_failed");
+		expect(result.record.suiteEvidence).toBeUndefined();
+		expect(result.prUrl).toBeUndefined();
+		expect(calls.prs.length).toBe(0);
+		expect(calls.git.some((entry) => entry.startsWith("push"))).toBe(false);
+		expect(calls.comments.at(-1)).toContain("test suite fails on the fix");
+		expect(calls.comments.at(-1)).toContain("issuepilot/issue-42");
+	});
+
+	it("opens the PR when a suite failure is pre-existing, recording the evidence", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({
+			session,
+			changes: { dirty: true, stat: " src/x.ts | 2 +" },
+			suite: {
+				ok: true,
+				evidence: { command: "npm test", status: "pre_existing_failure", fixRun: "exit 1", baseRun: "exit 1" },
+			},
+		});
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("pr_opened");
+		expect(result.prUrl).toBe("https://github.com/owner/repo/pull/7");
+		expect(result.record.suiteEvidence).toEqual({
+			command: "npm test",
+			status: "pre_existing_failure",
+			fixRun: "exit 1",
+			baseRun: "exit 1",
+		});
+		expect(calls.prs.length).toBe(1);
+	});
+
+	it("skips the suite rerun when the repo has no test script, and never reruns it after a repro rejection", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+
+		const cleanSession = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
+		const clean = makeDeps({
+			session: cleanSession,
+			changes: { dirty: true, stat: " src/x.ts | 2 +" },
+			suite: { ok: true, evidence: undefined },
+		});
+		const cleanResult = await runIssue(config, clean.deps);
+		expect(cleanResult.record.status).toBe("pr_opened");
+		expect(cleanResult.record.suiteEvidence).toBeUndefined();
+		expect(clean.calls.suites.length).toBe(1);
+
+		const reproFailSession = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
+		const reproFail = makeDeps({
+			session: reproFailSession,
+			changes: { dirty: true, stat: " src/x.ts | 2 +" },
+			repro: { ok: false, reason: "rejected" },
+		});
+		const reproFailResult = await runIssue(config, reproFail.deps);
+		expect(reproFailResult.record.status).toBe("failed");
+		expect(reproFail.calls.suites.length).toBe(0);
 	});
 
 	it("holds the GitHub token in the worker and scrubs it from the agent environment", async () => {

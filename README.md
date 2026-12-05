@@ -28,6 +28,11 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
 - **Fails loudly.** When the bug cannot be reproduced or verified, the bot
   comments the concrete reason on the issue (`cannot_reproduce`,
   `tests_failed`, ...) rather than opening a speculative PR.
+- **Verifies the suite itself.** Before opening a PR the worker reruns the
+  project test suite (`npm test`). A suite that passed at the base commit but
+  fails on the fix rejects the PR as `tests_failed`; a suite already red at
+  base is recorded as a pre-existing condition, not this fix's fault. Repos
+  without a test script skip this check.
 - **Keeps diffs reviewable.** Before any push the worker caps the change
   surface at 150 lines and 5 files; anything bigger is rejected as
   `diff_too_large` and handed back to a human with the worktree preserved.
@@ -61,6 +66,7 @@ comments on the issue.
 | `ISSUEPILOT_BUDGET_USD` | `0.5` | Spend cap per run for models with catalog pricing; aborts the session when exceeded |
 | `ISSUEPILOT_BUDGET_TOKENS` | `100000` | Token cap per run when the model has no catalog pricing (worker-computed fallback) |
 | `ISSUEPILOT_TIMEOUT_MINUTES` | `30` | Wall-clock cap per run |
+| `ISSUEPILOT_SUITE_TIMEOUT_MINUTES` | `10` | Wall-clock cap for the worker's test-suite rerun before delivery |
 | `ISSUEPILOT_COMMENT` | `1` (`0` disables) | Post progress comments to the issue |
 | `ISSUEPILOT_RUNS_DIR` | `runs` | Directory for run records |
 | `ISSUEPILOT_WORK_DIR` | `work` | Directory for task worktrees |
@@ -88,7 +94,8 @@ docker run --rm \
 Every run writes one JSON file to `runs/` (gitignored): status
 (`pr_opened` / `failed` / `budget_exceeded`), failure category, phase timings,
 token usage and cost, blocked commands, the PR link, the worker-rerun
-reproduction evidence, and `baseCommit` — the commit the clone started from,
+reproduction evidence, the worker-rerun test-suite evidence, and `baseCommit`
+— the commit the clone started from,
 which the future `issuepilot eval` command uses as the replay baseline for
 historical issues.
 
@@ -101,6 +108,7 @@ src/
 ├── config.ts         # env + flag resolution, `owner/repo#42` parsing
 ├── runs.ts           # run record data layer (run writes, eval will read)
 ├── diffguard.ts      # change-surface caps (150 lines / 5 files) before push
+├── suite.ts          # worker rerun of the project test suite before push
 ├── git.ts            # clone/branch/commit/push plumbing (token via ephemeral http.extraheader)
 ├── agent/
 │   ├── prompt.ts     # six-phase system prompt + RESULT contract

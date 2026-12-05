@@ -21,6 +21,8 @@ export interface RunConfig {
 	budgetTokens: number;
 	/** Wall-clock cap in minutes per run. The session is aborted when exceeded. */
 	timeoutMinutes: number;
+	/** Wall-clock cap in minutes for the worker's test-suite rerun before delivery. */
+	suiteTimeoutMinutes: number;
 	/** Directory for run records (JSON). */
 	runsDir: string;
 	/** Directory for task worktrees. */
@@ -36,6 +38,7 @@ export interface RunConfig {
 export const DEFAULT_BUDGET_USD = 0.5;
 export const DEFAULT_BUDGET_TOKENS = 100_000;
 export const DEFAULT_TIMEOUT_MINUTES = 30;
+export const DEFAULT_SUITE_TIMEOUT_MINUTES = 10;
 
 function envNumber(value: string | undefined, fallback: number): number {
 	const parsed = Number(value);
@@ -75,6 +78,7 @@ export function resolveConfig(options: {
 		budgetUsd: options.budgetUsd ?? envNumber(process.env.ISSUEPILOT_BUDGET_USD, DEFAULT_BUDGET_USD),
 		budgetTokens: options.budgetTokens ?? envNumber(process.env.ISSUEPILOT_BUDGET_TOKENS, DEFAULT_BUDGET_TOKENS),
 		timeoutMinutes: options.timeoutMinutes ?? envNumber(process.env.ISSUEPILOT_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES),
+		suiteTimeoutMinutes: envNumber(process.env.ISSUEPILOT_SUITE_TIMEOUT_MINUTES, DEFAULT_SUITE_TIMEOUT_MINUTES),
 		runsDir: process.env.ISSUEPILOT_RUNS_DIR ?? "runs",
 		workDir: process.env.ISSUEPILOT_WORK_DIR ?? "work",
 		cleanupWorktrees: options.cleanupWorktrees ?? process.env.ISSUEPILOT_CLEANUP_WORKTREES !== "0",

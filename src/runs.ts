@@ -35,6 +35,18 @@ export interface ReproEvidence {
 	fixRun: string;
 }
 
+/** Worker-rerun result for the project test suite, when the repo has one. */
+export interface SuiteEvidence {
+	/** Fixed command the worker ran; the test script itself is read from package.json. */
+	command: string;
+	/** passed = green on the fix; pre_existing_failure = also red at the base commit. */
+	status: "passed" | "pre_existing_failure";
+	/** Exit code and output tail of the suite run against the fix. */
+	fixRun: string;
+	/** Exit code and output tail of the suite run against the base commit, when compared. */
+	baseRun: string | undefined;
+}
+
 export interface PhaseTiming {
 	/** Epoch milliseconds when the agent run started. */
 	startedAt: number;
@@ -56,6 +68,8 @@ export interface RunRecord {
 	prUrl: string | undefined;
 	/** Reproduction evidence from the worker's rerun, when the fix was delivered. */
 	reproEvidence: ReproEvidence | undefined;
+	/** Test-suite evidence from the worker's rerun, when the repo has a test script. */
+	suiteEvidence: SuiteEvidence | undefined;
 	/** Commit the clone started from; the eval replay baseline (fix commit's parent). */
 	baseCommit: string | undefined;
 	/** Branch the fix was pushed to. */

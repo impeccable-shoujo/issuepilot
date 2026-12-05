@@ -29,6 +29,8 @@ Environment:
   ISSUEPILOT_CLEANUP_WORKTREES  set to 0 to keep worktrees of successful and
                               budget-aborted runs (failed runs always keep theirs)
   ISSUEPILOT_TIMEOUT_MINUTES  wall-clock cap per run (default 30)
+  ISSUEPILOT_SUITE_TIMEOUT_MINUTES  wall-clock cap for the worker's test-suite
+                              rerun before delivery (default 10)
   ISSUEPILOT_GIT_PROTOCOL     https (default) or ssh, for clone and push
   GITHUB_TOKEN                token used for issue comments, push, and PR creation`;
 
