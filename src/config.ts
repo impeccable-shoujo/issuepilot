@@ -1,5 +1,8 @@
 /** Worker configuration, resolved from environment variables and CLI flags. */
 
+import { existsSync, readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
+
 export interface RunConfig {
 	/** Repository in `owner/repo` form. */
 	repo: string;
@@ -106,6 +109,19 @@ export interface ServeConfig {
 	secret: string;
 	/** Issue label that triggers a fix run. */
 	triggerLabel: string;
+}
+
+/**
+ * Load a `.env` file when present. Variables already set in the environment
+ * are never overridden, and blank values stay unset, so a template `.env`
+ * with empty placeholders does not shadow real configuration.
+ */
+export function loadDotEnv(path = ".env"): void {
+	if (!existsSync(path)) return;
+	const parsed = parseEnv(readFileSync(path, "utf8"));
+	for (const [key, value] of Object.entries(parsed)) {
+		if (value !== "" && process.env[key] === undefined) process.env[key] = value;
+	}
 }
 
 /** Resolve the effective `serve` config. CLI flags override environment variables. */

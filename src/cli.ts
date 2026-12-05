@@ -7,7 +7,7 @@
  * - `issuepilot eval` — aggregate run records into quality metrics.
  */
 
-import { parseIssueRef, resolveConfig, resolveServeConfig } from "./config.ts";
+import { loadDotEnv, parseIssueRef, resolveConfig, resolveServeConfig } from "./config.ts";
 import { renderReport, summarizeRuns } from "./eval.ts";
 import { readRunRecords } from "./runs.ts";
 import { startServe } from "./serve.ts";
@@ -195,6 +195,7 @@ async function runEval(argv: string[]): Promise<number> {
 }
 
 async function main(argv: string[]): Promise<number> {
+	loadDotEnv();
 	const [command, ...rest] = argv;
 	if (command === "eval") return runEval(rest);
 	if (command === "serve") return runServe(rest);

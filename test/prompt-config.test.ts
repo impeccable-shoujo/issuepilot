@@ -1,6 +1,9 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildSystemPrompt, type IssueInput } from "../src/agent/prompt.ts";
-import { parseIssueRef, resolveConfig, resolveServeConfig } from "../src/config.ts";
+import { loadDotEnv, parseIssueRef, resolveConfig, resolveServeConfig } from "../src/config.ts";
 import { parseOutcome } from "../src/outcome.ts";
 
 describe("prompt builder", () => {
@@ -59,6 +62,30 @@ describe("config", () => {
 	it("requires a webhook secret for serve", () => {
 		delete process.env.ISSUEPILOT_WEBHOOK_SECRET;
 		expect(resolveServeConfig()).toMatchObject({ error: expect.stringContaining("ISSUEPILOT_WEBHOOK_SECRET") });
+	});
+
+	it("loads a .env file: environment wins, blank placeholders stay unset", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "issuepilot-dotenv-"));
+		const path = join(dir, ".env");
+		await writeFile(
+			path,
+			"ISSUEPILOT_DOTENV_MARKER=from-file\nISSUEPILOT_DOTENV_EXISTING=from-file\nISSUEPILOT_DOTENV_EMPTY=\n",
+		);
+		process.env.ISSUEPILOT_DOTENV_EXISTING = "from-env";
+		try {
+			loadDotEnv(path);
+			expect(process.env.ISSUEPILOT_DOTENV_MARKER).toBe("from-file");
+			expect(process.env.ISSUEPILOT_DOTENV_EXISTING).toBe("from-env");
+			expect(process.env.ISSUEPILOT_DOTENV_EMPTY).toBeUndefined();
+		} finally {
+			delete process.env.ISSUEPILOT_DOTENV_MARKER;
+			delete process.env.ISSUEPILOT_DOTENV_EXISTING;
+			delete process.env.ISSUEPILOT_DOTENV_EMPTY;
+		}
+	});
+
+	it("ignores a missing .env file", () => {
+		expect(() => loadDotEnv(join(tmpdir(), "issuepilot-dotenv-missing", ".env"))).not.toThrow();
 	});
 
 	it("resolves serve port and trigger label with flag overrides", () => {
