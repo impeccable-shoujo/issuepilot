@@ -341,6 +341,29 @@ describe("worker pipeline", () => {
 		expect(reproFail.calls.suites.length).toBe(0);
 	});
 
+	it("never delivers when the wall-clock timeout fired but prompt resolved normally", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		// The timeout fires at ~120ms; the session ignores abort and resolves
+		// the prompt afterwards with a FIXED marker — delivery must not happen.
+		const slowSession = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
+		slowSession.prompt = async () => {
+			await new Promise((resolve) => setTimeout(resolve, 400));
+		};
+		const { deps, calls } = makeDeps({ session: slowSession, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, timeoutMinutes: 0.002, comment: true });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("failed");
+		expect(result.record.failureCategory).toBe("budget");
+		expect(result.record.outcome).toContain("Wall-clock timeout");
+		expect(result.prUrl).toBeUndefined();
+		expect(calls.prs.length).toBe(0);
+		expect(calls.git.some((entry) => entry.startsWith("commit"))).toBe(false);
+		expect(calls.git.some((entry) => entry.startsWith("push"))).toBe(false);
+		expect(calls.comments.at(-1)).toContain("wall-clock cap");
+	});
+
 	it("holds the GitHub token in the worker and scrubs it from the agent environment", async () => {
 		const { runIssue } = await import("../src/worker.ts");
 		process.env.GITHUB_TOKEN = "worker-secret";

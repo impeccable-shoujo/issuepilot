@@ -286,6 +286,14 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			return result;
 		}
 
+		// abort() may resolve prompt() instead of rejecting it; a timed-out run
+		// must never reach the delivery path, whatever the final message says.
+		if (timedOut) {
+			const result = await finish("Wall-clock timeout reached; task aborted. No PR opened.", "budget");
+			await comment("IssuePilot stopped: the run's wall-clock cap was reached before the agent finished. No PR was opened.");
+			return result;
+		}
+
 		const outcome = parseOutcome(lastAssistantText(session));
 		const changes = await deps.git.collectChanges(worktree, base);
 

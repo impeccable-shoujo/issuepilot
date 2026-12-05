@@ -33,12 +33,12 @@
   - 目标：使用 undici 自定 `connect.lookup` 复用校验时解析的地址，或文档化残余风险并列入容器隔离的缓解清单。
   - 验收：fetch 测试覆盖“校验与请求使用同一解析结果”或 README 有明确风险说明。
 
-- [ ] **6. repro 脚本降权执行**
+- [ ] **6. repro 脚本降权执行**（2026-12-05 决定跳过独立执行：风险文档化已由第 4 项完成，容器内执行并入第 4 项的 P2 容器隔离前置条件）
   - 现状：`src/repro.ts` 以 worker 全权限执行无信任脚本，可改写 worktree、读 worker 环境。
   - 目标：短期在 run record / README 记录该风险；长期随任务 4 移入隔离容器执行。
   - 验收：风险已文档化；容器隔离完成后此处更新为容器内执行。
 
-- [ ] **7. 超时后禁止进入交付路径**
+- [x] **7. 超时后禁止进入交付路径**（2026-12-05 完成）
   - 现状：`src/worker.ts` 中 `session.abort()` 若使 `session.prompt` 正常返回，流程仍会 parseOutcome → 可能交付半成品。
   - 目标：prompt 返回后先检查 `timedOut` 标志，超时一律走 failure 路径，不解析 outcome。
   - 验收：worker 测试新增“abort 后 prompt 正常返回 → 状态为 failed/budget，不开 PR”。
@@ -75,3 +75,5 @@
 | 2026-12-05 | 3. README 与 package.json 对齐 + CLI 可执行性 | `5d612a7` | `package.json` 新增 `"start": "node src/cli.ts"`，README 的 `npm start -- run ...` 不再落空；`src/cli.ts` 顶部加 `#!/usr/bin/env node`，Unix 全局安装可用。新增 `test/cli.test.ts` 4 用例（start/bin 配置一致、shebang 存在、真实 spawn `--help` 退出 0、未知 flag 退出 1；spawn 用例超时放宽至 120s 以容忍全量并行的冷启动）。113/113 通过，README 其余命令核对无偏差 |
 | 2026-12-05 | 4. 明确 safety gate 定位并推进容器隔离 | `fafcd87` | 文档化任务：README 行为边界新增"gate is a speed bump, not a boundary"条目（字符串匹配可被间接执行绕过，硬边界是容器）；Docker sandbox 一节改为明确的真实安全边界声明（agent、repro 重跑、套件重跑均在容器内无主机访问）；路线图将"per-task 容器隔离（worker 每次 run 派生专用容器，容纳 agent 会话/repro/套件执行）"列为 P2 前置条件；`src/safety/gate.ts` 模块注释同步注明 best-effort 定位。附带修复：全量并行下 git/suite 集成测试 30s 超时抖动，`vitest.config.ts` 全局 testTimeout 放宽至 120s。113/113 通过 |
 | 2026-12-05 | 5. SSRF DNS rebinding TOCTOU 缓解 | `696c55f` | 选择了实现而非仅文档化：`undici` 显式化为直接依赖（原为传递依赖）；`assertSafeUrl` 改为返回 `SafeTarget`（URL + 校验时解析到的全部地址，IP 字面量自钉）；新增 `pinnedLookup`——喂给 undici Agent 的自定义 `connect.lookup`，无论后续 DNS 如何 rebind，连接都复用校验通过的地址集，TOCTOU 窗口关闭；fetch 每一跳独立构建 dispatcher 并在用毕/出错时 close。测试：pinnedLookup 忽略 hostname（模拟 rebind）、SafeTarget 返回解析集、fetch 接线传递 Agent dispatcher。116/116 通过 |
+| 2026-12-05 | 6. repro 脚本降权执行 | —（跳过，并入第 4 项） | 决定跳过独立执行：短期风险文档化已由第 4 项完成（README 明确 repro 脚本为无信任执行、Docker 为边界）；长期容器内执行并入第 4 项的 P2 容器隔离前置条件 |
+| 2026-12-05 | 7. 超时后禁止进入交付路径 | 本条 commit | `src/worker.ts`：`session.abort()` 可能正常 resolve `prompt()` 而非抛错，原先流程会继续 parseOutcome → 可能交付半成品；现在 prompt 返回后先检查 `timedOut` 标志，超时一律走 failure 路径（分类 `budget`，与 catch 路径一致），不解析 outcome、不 collectChanges。新增 worker 测试：模拟 abort 被忽略、prompt 带着带 FIXED 标记正常返回 → 状态 failed、无 commit 无 push 无 PR。117/117 通过 |
