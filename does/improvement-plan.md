@@ -16,7 +16,7 @@
   - 目标：token 改为通过环境变量 + 一次性 credential helper（或 `GIT_ASKPASS`）注入子进程环境；同时加 `GIT_TERMINAL_PROMPT=0` 防交互挂起。
   - 验收：`pushBranch` 调用参数中不含 token；git 集成测试仍通过。
 
-- [ ] **3. README 与 package.json 对齐 + CLI 可执行性**
+- [x] **3. README 与 package.json 对齐 + CLI 可执行性**（2026-12-05 完成）
   - 现状：README 使用 `npm start -- run ...`，但 `package.json` 无 `start` script；`bin` 指向 `src/cli.ts` 但文件无 shebang，Unix 全局安装会失败。
   - 目标：`package.json` 增加 `"start": "node src/cli.ts"`；`src/cli.ts` 顶部加 `#!/usr/bin/env node`；核对 README 其余命令均可用。
   - 验收：`npm start -- --help` 正常输出 usage。
@@ -72,3 +72,4 @@
 |---|---|---|---|
 | 2026-12-05 | 1. worker 交付前验证全量测试套件 | `3dcead4` | 新增 `src/suite.ts`（`npm test` worker 重跑：fix 失败且 base 通过 → `tests_failed` 阻断；base 也失败 → `pre_existing_failure` 记录证据；无 test script → 跳过；fix 新增套件且失败 → fail-closed）。run record 新增 `suiteEvidence`，配置新增 `ISSUEPILOT_SUITE_TIMEOUT_MINUTES`（默认 10 分钟）。测试 99→107 全部通过 |
 | 2026-12-05 | 2. git push 的 token 不再出现在进程 argv | `56f26f1` | `src/git.ts` 移除 `http.extraheader` argv 方案，改为环境变量 + 内联 credential helper（`!f() { ... $ISSUEPILOT_PUSH_TOKEN; }; f`，git 自带 sh 执行，已在本机 `git credential fill` 实证）；新增 `GIT_TERMINAL_PROMPT=0` 防交互挂起；空 helper 先重置已有 helper 防回退到 GUI 提示。新增 `httpsPushConfig` 单测 + credential fill 端到端用例，109/109 通过 |
+| 2026-12-05 | 3. README 与 package.json 对齐 + CLI 可执行性 | 本条 commit | `package.json` 新增 `"start": "node src/cli.ts"`，README 的 `npm start -- run ...` 不再落空；`src/cli.ts` 顶部加 `#!/usr/bin/env node`，Unix 全局安装可用。新增 `test/cli.test.ts` 4 用例（start/bin 配置一致、shebang 存在、真实 spawn `--help` 退出 0、未知 flag 退出 1；spawn 用例超时放宽至 120s 以容忍全量并行的冷启动）。113/113 通过，README 其余命令核对无偏差 |

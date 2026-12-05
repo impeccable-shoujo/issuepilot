@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * CLI entry point. P1 commands:
  * - `issuepilot run owner/repo#42` — run the fix pipeline for one issue.

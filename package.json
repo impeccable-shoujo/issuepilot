@@ -8,6 +8,7 @@
 		"issuepilot": "src/cli.ts"
 	},
 	"scripts": {
+		"start": "node src/cli.ts",
 		"check": "tsc --noEmit",
 		"test": "vitest --run"
 	},
