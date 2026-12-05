@@ -1,4 +1,4 @@
-﻿/** Tests for the fetch tool: mocked HTTP with SSRF checks active via mocked DNS. */
+/** Tests for the fetch tool: mocked HTTP with SSRF checks active via mocked DNS. */
 
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { TextContent } from "@earendil-works/pi-ai";
