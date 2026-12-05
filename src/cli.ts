@@ -3,13 +3,14 @@
 /**
  * CLI entry point:
  * - `issuepilot run owner/repo#42` — run the fix pipeline for one issue.
+ * - `issuepilot serve` — webhook listener: labeled issues feed the pipeline.
  * - `issuepilot eval` — aggregate run records into quality metrics.
- * `serve` arrives in P2.
  */
 
-import { parseIssueRef, resolveConfig } from "./config.ts";
+import { parseIssueRef, resolveConfig, resolveServeConfig } from "./config.ts";
 import { renderReport, summarizeRuns } from "./eval.ts";
 import { readRunRecords } from "./runs.ts";
+import { startServe } from "./serve.ts";
 import { runIssue } from "./worker.ts";
 
 interface RunFlags {
@@ -22,6 +23,7 @@ interface RunFlags {
 
 const USAGE = `Usage:
   issuepilot run owner/repo#42 [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 30] [--exec-image image] [--no-comment]
+  issuepilot serve [--port 8080] [--label issuepilot]
   issuepilot eval [--repo owner/repo] [--model provider/model-id]
 
 Environment:
@@ -44,6 +46,11 @@ Environment:
                               this image with the worktree mounted at /work.
                               Requires POSIX shell, git, and the repo's runtime
                               dependencies (e.g. node:24-slim + project deps)
+  ISSUEPILOT_WEBHOOK_SECRET   required for \`serve\`: webhook deliveries are
+                              HMAC-verified against this shared secret
+  ISSUEPILOT_WEBHOOK_PORT     port for \`serve\` (default 8080)
+  ISSUEPILOT_TRIGGER_LABEL    issue label that triggers a run in \`serve\`
+                              (default: issuepilot)
   GITHUB_TOKEN                token used for issue comments, push, and PR creation`;
 
 function parseRunFlags(argv: string[]): { ref: string; flags: RunFlags } | { error: string } {
@@ -114,6 +121,59 @@ function parseEvalFlags(argv: string[]): { repo?: string; model?: string } | { e
 	return flags;
 }
 
+function parseServeFlags(argv: string[]): { port?: number; label?: string } | { error: string } {
+	const flags: { port?: number; label?: string } = {};
+	for (let index = 0; index < argv.length; index++) {
+		const arg = argv[index];
+		const value = argv[index + 1];
+		switch (arg) {
+			case "--port": {
+				const parsed = Number(value);
+				if (!value || !Number.isInteger(parsed) || parsed <= 0 || parsed > 65535) {
+					return { error: "--port requires a valid port number (1-65535)" };
+				}
+				flags.port = parsed;
+				index++;
+				break;
+			}
+			case "--label":
+				if (!value) return { error: "--label requires a value" };
+				flags.label = value;
+				index++;
+				break;
+			default:
+				return { error: `unexpected argument: ${arg}` };
+		}
+	}
+	return flags;
+}
+
+/** `issuepilot serve`: webhook listener feeding the fix pipeline; runs until killed. */
+async function runServe(argv: string[]): Promise<number> {
+	const parsed = parseServeFlags(argv);
+	if ("error" in parsed) {
+		console.error(`error: ${parsed.error}\n\n${USAGE}`);
+		return 1;
+	}
+	const serve = resolveServeConfig(parsed);
+	if ("error" in serve) {
+		console.error(`error: ${serve.error}\n\n${USAGE}`);
+		return 1;
+	}
+	const { server } = await startServe(serve);
+	console.error(
+		`[issuepilot] serve: listening on :${serve.port} (POST /webhook), trigger label "${serve.triggerLabel}", runs are serial`,
+	);
+	const shutdown = () => {
+		console.error("[issuepilot] serve: shutting down; queued and in-flight runs will finish");
+		server.close();
+	};
+	process.on("SIGINT", shutdown);
+	process.on("SIGTERM", shutdown);
+	// Stays open until killed; after close() the process exits once the in-flight run finishes.
+	return new Promise(() => undefined);
+}
+
 /** `issuepilot eval`: fold run records into a metrics report on stdout. */
 async function runEval(argv: string[]): Promise<number> {
 	const parsed = parseEvalFlags(argv);
@@ -137,6 +197,7 @@ async function runEval(argv: string[]): Promise<number> {
 async function main(argv: string[]): Promise<number> {
 	const [command, ...rest] = argv;
 	if (command === "eval") return runEval(rest);
+	if (command === "serve") return runServe(rest);
 	if (command !== "run") {
 		console.error(USAGE);
 		return command === undefined || command === "--help" || command === "-h" ? 0 : 1;

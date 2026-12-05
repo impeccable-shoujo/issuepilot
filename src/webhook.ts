@@ -1,0 +1,62 @@
+/**
+ * GitHub webhook handling, pure logic: HMAC-SHA256 signature verification and
+ * the trigger decision (issues event, labeled with the trigger label, on an
+ * open issue). The HTTP server in serve.ts wires decisions to the task queue.
+ */
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+/**
+ * Verify the `x-hub-signature-256` header against the raw payload using the
+ * webhook secret (the trust anchor: only deliveries signed with it are
+ * accepted). Constant-time comparison; any malformed header is rejected.
+ */
+export function verifySignature(payload: string, signature: string | undefined, secret: string): boolean {
+	if (!signature?.startsWith("sha256=")) return false;
+	const received = signature.slice("sha256=".length);
+	const expected = createHmac("sha256", secret).update(payload, "utf8").digest("hex");
+	if (received.length !== expected.length) return false;
+	return timingSafeEqual(Buffer.from(received), Buffer.from(expected));
+}
+
+export interface IssueTrigger {
+	/** Repository in `owner/repo` form, from the delivery payload. */
+	repo: string;
+	issue: number;
+}
+
+export type WebhookDecision =
+	| { kind: "trigger"; trigger: IssueTrigger }
+	| { kind: "ignore"; reason: string };
+
+/**
+ * Decide what a webhook delivery means. Only one shape triggers a run: an
+ * `issues` delivery with action `labeled`, where the added label is the
+ * trigger label and the issue is open. The bot never adds labels itself, so
+ * a re-label after a finished run is an intentional rerun.
+ */
+export function decideWebhook(event: string | undefined, body: string, triggerLabel: string): WebhookDecision {
+	let payload: unknown;
+	try {
+		payload = JSON.parse(body);
+	} catch {
+		return { kind: "ignore", reason: "payload is not JSON" };
+	}
+	if (event === "ping") return { kind: "ignore", reason: "ping" };
+	if (event !== "issues") return { kind: "ignore", reason: `event ${event ?? "(missing)"}` };
+	const delivery = payload as {
+		action?: string;
+		label?: { name?: string };
+		issue?: { number?: number; state?: string };
+		repository?: { full_name?: string };
+	};
+	if (delivery.action !== "labeled") return { kind: "ignore", reason: `action ${delivery.action ?? "(missing)"}` };
+	if (delivery.label?.name !== triggerLabel) {
+		return { kind: "ignore", reason: `label ${delivery.label?.name ?? "(missing)"} is not "${triggerLabel}"` };
+	}
+	if (typeof delivery.issue?.number !== "number") return { kind: "ignore", reason: "no issue number" };
+	if (delivery.issue.state !== "open") return { kind: "ignore", reason: `issue is ${delivery.issue.state ?? "unknown"}` };
+	const repo = delivery.repository?.full_name;
+	if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return { kind: "ignore", reason: "no repository full_name" };
+	return { kind: "trigger", trigger: { repo, issue: delivery.issue.number } };
+}

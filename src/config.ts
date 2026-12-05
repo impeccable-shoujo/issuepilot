@@ -97,3 +97,24 @@ export function parseIssueRef(ref: string): { repo: string; issue: number } | nu
 	if (!match) return null;
 	return { repo: match[1], issue: Number(match[2]) };
 }
+
+/** Configuration for `issuepilot serve`, resolved from environment variables and CLI flags. */
+export interface ServeConfig {
+	/** TCP port for the webhook server. */
+	port: number;
+	/** Webhook secret; deliveries are HMAC-verified against it. The trust anchor of the trigger. */
+	secret: string;
+	/** Issue label that triggers a fix run. */
+	triggerLabel: string;
+}
+
+/** Resolve the effective `serve` config. CLI flags override environment variables. */
+export function resolveServeConfig(options: { port?: number; label?: string } = {}): ServeConfig | { error: string } {
+	const secret = process.env.ISSUEPILOT_WEBHOOK_SECRET?.trim();
+	if (!secret) {
+		return { error: "ISSUEPILOT_WEBHOOK_SECRET is required for `serve`: webhook deliveries are HMAC-verified against it" };
+	}
+	const port = options.port ?? envNumber(process.env.ISSUEPILOT_WEBHOOK_PORT, 8080);
+	const triggerLabel = options.label ?? process.env.ISSUEPILOT_TRIGGER_LABEL ?? "issuepilot";
+	return { port, secret, triggerLabel };
+}

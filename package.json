@@ -11,7 +11,7 @@
 		"start": "node src/cli.ts",
 		"check": "tsc --noEmit && biome check src test",
 		"test": "vitest --run",
-		"test:fast": "vitest --run gate.test diffguard.test usage.test runs.test prompt-config.test web-tools-ssrf-guard.test web-tools-html-to-text.test container-fs.test"
+		"test:fast": "vitest --run gate.test diffguard.test usage.test runs.test prompt-config.test webhook.test queue.test serve.test web-tools-ssrf-guard.test web-tools-html-to-text.test container-fs.test"
 	},
 	"dependencies": {
 		"@earendil-works/pi-coding-agent": "1.5.0",

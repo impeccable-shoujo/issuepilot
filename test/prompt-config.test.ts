@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildSystemPrompt, type IssueInput } from "../src/agent/prompt.ts";
-import { parseIssueRef, resolveConfig } from "../src/config.ts";
+import { parseIssueRef, resolveConfig, resolveServeConfig } from "../src/config.ts";
 import { parseOutcome } from "../src/outcome.ts";
 
 describe("prompt builder", () => {
@@ -54,6 +54,25 @@ describe("config", () => {
 	it("disables comments via flag", () => {
 		const config = resolveConfig({ repo: "o/r", issue: 1, comment: false });
 		expect(config.comment).toBe(false);
+	});
+
+	it("requires a webhook secret for serve", () => {
+		delete process.env.ISSUEPILOT_WEBHOOK_SECRET;
+		expect(resolveServeConfig()).toMatchObject({ error: expect.stringContaining("ISSUEPILOT_WEBHOOK_SECRET") });
+	});
+
+	it("resolves serve port and trigger label with flag overrides", () => {
+		process.env.ISSUEPILOT_WEBHOOK_SECRET = "  secret  ";
+		process.env.ISSUEPILOT_WEBHOOK_PORT = "9090";
+		process.env.ISSUEPILOT_TRIGGER_LABEL = "fix-me";
+		try {
+			expect(resolveServeConfig()).toEqual({ port: 9090, secret: "secret", triggerLabel: "fix-me" });
+			expect(resolveServeConfig({ port: 3000, label: "pilot" })).toEqual({ port: 3000, secret: "secret", triggerLabel: "pilot" });
+		} finally {
+			delete process.env.ISSUEPILOT_WEBHOOK_SECRET;
+			delete process.env.ISSUEPILOT_WEBHOOK_PORT;
+			delete process.env.ISSUEPILOT_TRIGGER_LABEL;
+		}
 	});
 });
 
