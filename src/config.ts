@@ -31,6 +31,8 @@ export interface RunConfig {
 	cleanupWorktrees: boolean;
 	/** Transport for GitHub git operations: https (token) or ssh (local agent keys). */
 	gitProtocol: "https" | "ssh";
+	/** Docker image for per-run container isolation; unset runs the agent bash on the host. */
+	execImage: string | undefined;
 	/** Post progress comments to the issue. */
 	comment: boolean;
 }
@@ -64,6 +66,7 @@ export function resolveConfig(options: {
 	budgetUsd?: number;
 	budgetTokens?: number;
 	timeoutMinutes?: number;
+	execImage?: string;
 	cleanupWorktrees?: boolean;
 	comment?: boolean;
 }): RunConfig {
@@ -83,6 +86,7 @@ export function resolveConfig(options: {
 		workDir: process.env.ISSUEPILOT_WORK_DIR ?? "work",
 		cleanupWorktrees: options.cleanupWorktrees ?? process.env.ISSUEPILOT_CLEANUP_WORKTREES !== "0",
 		gitProtocol: process.env.ISSUEPILOT_GIT_PROTOCOL === "ssh" ? "ssh" : "https",
+		execImage: options.execImage ?? process.env.ISSUEPILOT_EXEC_IMAGE,
 		comment: options.comment ?? process.env.ISSUEPILOT_COMMENT !== "0",
 	};
 }

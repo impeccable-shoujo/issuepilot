@@ -16,11 +16,12 @@ interface RunFlags {
 	model?: string;
 	budgetUsd?: number;
 	timeoutMinutes?: number;
+	execImage?: string;
 	noComment?: boolean;
 }
 
 const USAGE = `Usage:
-  issuepilot run owner/repo#42 [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 30] [--no-comment]
+  issuepilot run owner/repo#42 [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 30] [--exec-image image] [--no-comment]
   issuepilot eval [--repo owner/repo] [--model provider/model-id]
 
 Environment:
@@ -38,6 +39,11 @@ Environment:
   ISSUEPILOT_SUITE_TIMEOUT_MINUTES  wall-clock cap for the worker's test-suite
                               rerun before delivery (default 10)
   ISSUEPILOT_GIT_PROTOCOL     https (default) or ssh, for clone and push
+  ISSUEPILOT_EXEC_IMAGE       Docker image for per-run container isolation: the
+                              agent's bash tool runs inside a container built from
+                              this image with the worktree mounted at /work.
+                              Requires POSIX shell, git, and the repo's runtime
+                              dependencies (e.g. node:24-slim + project deps)
   GITHUB_TOKEN                token used for issue comments, push, and PR creation`;
 
 function parseRunFlags(argv: string[]): { ref: string; flags: RunFlags } | { error: string } {
@@ -53,6 +59,11 @@ function parseRunFlags(argv: string[]): { ref: string; flags: RunFlags } | { err
 			case "--model":
 				if (!value) return { error: "--model requires a value" };
 				flags.model = value;
+				index++;
+				break;
+			case "--exec-image":
+				if (!value) return { error: "--exec-image requires a value" };
+				flags.execImage = value;
 				index++;
 				break;
 			case "--budget-usd": {
@@ -147,6 +158,7 @@ async function main(argv: string[]): Promise<number> {
 		model: parsed.flags.model,
 		budgetUsd: parsed.flags.budgetUsd,
 		timeoutMinutes: parsed.flags.timeoutMinutes,
+		execImage: parsed.flags.execImage,
 		comment: !parsed.flags.noComment,
 	});
 

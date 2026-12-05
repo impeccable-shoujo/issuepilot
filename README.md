@@ -25,10 +25,10 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
   string matching on the agent's bash commands, so indirection bypasses it: a
   script written to disk and executed, interpreters like `node -e`, encoded
   pipelines. It exists to catch accidents, not to contain a misbehaving
-  model. The hard boundary is the container: run IssuePilot in Docker (see
-  below) so the agent, the worker-rerun repro scripts, and the test-suite
-  rerun all execute with no host access. Per-task containers are the next
-  step (roadmap).
+  model. Two hard boundaries exist today: per-run container isolation (the
+  agent's bash tool executes inside a dedicated Docker container with only
+  the worktree mounted — set `ISSUEPILOT_EXEC_IMAGE`), and running the whole
+  bot in Docker (see below).
 - **Budgeted.** Each run has a spend cap and a wall-clock cap. Spend is computed
   by the worker from token usage and catalog rates; models without pricing fall
   back to a raw token cap. When either cap is hit the session is aborted and
@@ -80,6 +80,7 @@ comments on the issue.
 | `ISSUEPILOT_WORK_DIR` | `work` | Directory for task worktrees |
 | `ISSUEPILOT_CLEANUP_WORKTREES` | `1` (`0` keeps them) | Remove worktrees of successful and budget-aborted runs; failed runs always keep theirs for inspection |
 | `ISSUEPILOT_GIT_PROTOCOL` | `https` (`ssh` uses local keys) | Transport for clone and push |
+| `ISSUEPILOT_EXEC_IMAGE` | unset | Docker image for per-run agent-bash isolation; unset runs bash on the host |
 | `ISSUEPILOT_GITHUB_TOKEN` | `GITHUB_TOKEN` | Worker-held GitHub token for comments, push, and PR creation; scrubbed from the agent environment |
 
 CLI flags override the environment: `--model`, `--budget-usd`,
@@ -87,17 +88,31 @@ CLI flags override the environment: `--model`, `--budget-usd`,
 
 ### Docker sandbox
 
-The agent, the worker-rerun repro scripts, and the test-suite rerun all
-execute untrusted code, so run the whole bot in a container with no host
-access — this is the real security boundary today, not the safety gate:
+Two layers, strongest first:
+
+1. **Per-run container isolation** — set `ISSUEPILOT_EXEC_IMAGE` (or
+   `--exec-image`) to a Docker image that has a POSIX shell, git, and the
+   repo's runtime dependencies. Every run starts a dedicated container with
+   the worktree mounted at `/work`; the agent's bash tool executes there via
+   `docker exec`. Commands the gate misses — or a `git push` — hit the
+   container, not the host. The gate stays on as a second layer.
+
+2. **Whole-bot container** — the agent session itself still runs on the host
+   process (LLM streaming, file tools); run the entire bot in a container
+   with no host access:
 
 ```bash
 docker build -t issuepilot .
 docker run --rm \
   -e GITHUB_TOKEN -e ISSUEPILOT_MODEL -e ISSUEPILOT_API_KEY \
+  -e ISSUEPILOT_EXEC_IMAGE=node:24-slim \
   -v issuepilot-runs:/app/runs \
+  -v /var/run/docker.sock:/var/run/docker.sock \
   issuepilot run owner/repo#42
 ```
+
+Moving the whole agent session into a container (RPC mode) is the roadmap
+follow-up.
 
 ## Run records
 
@@ -129,6 +144,7 @@ src/
 ├── worker.ts         # pipeline: clone -> session -> delivery; budget, events, run record
 ├── config.ts         # env + flag resolution, `owner/repo#42` parsing
 ├── runs.ts           # run record data layer (run writes, eval reads)
+├── container.ts      # per-run container isolation (agent bash via docker exec)
 ├── eval.ts           # aggregate run records into PR open rate / failure mix / spend
 ├── diffguard.ts      # change-surface caps (150 lines / 5 files) before push
 ├── suite.ts          # worker rerun of the project test suite before push
@@ -157,9 +173,8 @@ extensions — no pi core code is modified.
 
 ## Roadmap
 
-- **P2 (precondition)**: per-task container isolation — the worker spawns a
-  dedicated container per run; the agent session, repro reruns, and suite
-  reruns execute inside it, so safety-gate bypasses stop mattering.
+- **P2**: move the whole agent session into the per-run container (pi RPC
+  mode) so file tools are contained too — bash containment has shipped.
 - **P2**: webhook trigger + task queue (GitHub App listens for labeled issues).
 
 ## Development

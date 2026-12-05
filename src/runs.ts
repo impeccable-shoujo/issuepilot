@@ -74,6 +74,8 @@ export interface RunRecord {
 	baseCommit: string | undefined;
 	/** Branch the fix was pushed to. */
 	branch: string | undefined;
+	/** Docker image the agent bash ran in (per-run container isolation); undefined = host shell. */
+	containerImage: string | undefined;
 	model: string | undefined;
 	phases: PhaseTiming;
 	/** Spend in USD: worker-computed from catalog rates when available, else the provider-reported sum. */

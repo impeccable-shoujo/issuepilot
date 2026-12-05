@@ -63,6 +63,12 @@
 ## 路线图顺序调整
 
 - [x] **11. 先做 P3 eval harness，再做 P2 webhook 常驻**（2026-12-05 完成）
+
+---
+
+## 追加任务（原 11 项交付后）
+
+- [x] **12. P2 前置——per-run 容器隔离（方案 B：agent bash 容器化）**（2026-12-05 完成）
   - 理由：`src/runs.ts` 数据层已就绪，eval 只差读取/聚合，可先量化“失败纪律是否模型相关”，验证 fix 质量后再投入常驻基础设施。
   - 验收：`issuepilot eval` 命令落地，输出 PR 打开率与失败分布报告。
 
@@ -81,3 +87,4 @@
 | 2026-12-05 | 9. 收紧 RESULT 契约 | `1424e5f` | `parseOutcome` 只接受最终消息**最后一个非空行**的 RESULT（中间行提及一律忽略，fail-closed 为 no_result）；`RESULT: BLOCKED` 要求机器可读类别 token（design→needs_design_decision / pre-existing→pre_existing_failure / other），无 token 降级为 other 并保留全文；`AgentOutcome.blocked` 新增 `category` 字段，worker 删除 `blockedCategory` 关键词猜测；prompt 同步更新格式说明与三行类别语义。119/119 通过 |
 | 2026-12-05 | 10. 引入 lint/format | `0fe11f3` | 接入 Biome 2.6.10（devDependency，`biome.json`：formatter 暂关避免大范围重排，linter recommended 开启，vcs useIgnoreFile 排除 runs/work）；`npm run check` 串联 `tsc --noEmit && biome check src test`；修复存量问题：2 处 `noExplicitAny`（`ToolDefinition<any>` → `TSchema`）、regex 中 NUL 哨兵加 biome-ignore 注明意图、search.test 去 BOM、无未用导入/变量、import 排序、useTemplate/useLiteralKeys 自动修复。127/127 通过 |
 | 2026-12-05 | 11. 先做 P3 eval harness，再做 P2 webhook 常驻 | `6e5c667` | `issuepilot eval [--repo] [--model]` 落地：`src/runs.ts` 新增 `readRunRecords`（损坏文件跳过），`src/eval.ts` 纯聚合 `summarizeRuns` + 文本渲染 `renderReport`（排除 infra_error 的 PR 打开率、失败分布、other>10% 告警、花费、按模型分组）；cli 新增 eval 子命令与 flags。已在 70 条真实历史 run record 上验证输出。README 新增 Eval 一节、架构图、路线图移除 P3（已交付）。127/127 通过 |
+| 2026-12-05 | 12. P2 前置——per-run 容器隔离（方案 B） | 本条 commit | 用户选定方案 B（agent bash 容器化）。新增 `src/container.ts`：`ISSUEPILOT_EXEC_IMAGE`/`--exec-image` 配置；每 run 启动专用容器（worktree 挂载 `/work`、keep-alive、best-effort `safe.directory` 修复），agent bash 经 `docker exec` 执行（流式输出、超时/abort kill、env 内联传递）；session.ts 经 pi SDK `customTools`+`excludeTools` 把内置 bash 换成容器版孪生工具（`resolveToolWiring`），agent 视角无感知；worker 全路径 finally 兜底 `docker rm -f`，run record 记录 `containerImage`。gate 保留为第二层。测试：参数构造、exec 超时/abort kill、启动/停止（fake docker）、真实 busybox 容器集成（`ISSUEPILOT_DOCKER_TESTS=1` gated，本机已实测通过）。README Docker sandbox 重写为两层边界、路线图更新。139 通过 + 1 gated skipped |

@@ -6,9 +6,10 @@
  */
 
 import { rm } from "node:fs/promises";
-
+import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { createFixSession } from "./agent/session.ts";
 import type { RunConfig } from "./config.ts";
+import { type RunningContainer, startContainer } from "./container.ts";
 import { checkDiffSurface } from "./diffguard.ts";
 import {
 	captureBase,
@@ -72,11 +73,15 @@ export interface WorkerDeps {
 	verifySuite: (options: { worktree: string; base: string; branch: string; timeoutMs: number }) => Promise<SuiteVerification>;
 	/** Worktree removal; injectable so tests can assert cleanup without touching the filesystem. */
 	removeWorktree: (path: string) => Promise<void>;
+	/** Per-run container lifecycle (ISSUEPILOT_EXEC_IMAGE); injectable so tests never touch docker. */
+	startContainer: (options: { image: string; name: string; worktree: string }) => Promise<RunningContainer>;
+	stopContainer: (container: RunningContainer) => Promise<void>;
 	createSession: (options: {
 		cwd: string;
 		config: RunConfig;
 		issue: { repo: string; number: number; title: string; body: string; comments: string[] };
 		gateState: SafetyGateState;
+		bashOperations?: BashOperations;
 	}) => Promise<CreatedSession>;
 	now: () => number;
 	randomId: () => string;
@@ -94,6 +99,8 @@ export const DEFAULT_DEPS: WorkerDeps = {
 	verifyReproduction,
 	verifySuite,
 	removeWorktree: (path) => rm(path, { recursive: true, force: true }),
+	startContainer,
+	stopContainer: (container) => container.stop(),
 	createSession: createFixSession,
 	now: () => Date.now(),
 	randomId: () => Math.random().toString(36).slice(2, 8),
@@ -153,6 +160,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 	let exceededBudget = false;
 	let timedOut = false;
 	let created: CreatedSession | undefined;
+	let container: RunningContainer | undefined;
 	const tracker = new UsageTracker();
 
 	const comment = async (body: string): Promise<void> => {
@@ -176,6 +184,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		suiteEvidence: undefined,
 		baseCommit: undefined,
 		branch: undefined,
+		containerImage: undefined,
 		model: config.model,
 		phases: { startedAt, finishedAt: undefined },
 		costUsd: 0,
@@ -220,11 +229,20 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		const base = await deps.git.captureBase(worktree);
 		record.baseCommit = base;
 
+		// Per-task container isolation: when configured, the agent's bash runs
+		// inside a dedicated container with the worktree mounted; the safety
+		// gate stays on as a second layer.
+		if (config.execImage) {
+			container = await deps.startContainer({ image: config.execImage, name: `issuepilot-${record.id}`, worktree });
+			record.containerImage = config.execImage;
+		}
+
 		const { session, dispose, rates } = await deps.createSession({
 			cwd: worktree,
 			config,
 			issue: { repo: config.repo, number: issue.number, title: issue.title, body: issue.body, comments: renderComments(issue) },
 			gateState,
+			bashOperations: container ? { exec: container.exec } : undefined,
 		});
 		created = { session, rates, dispose };
 
@@ -360,6 +378,8 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		return result;
 	} finally {
 		created?.dispose();
+		// The container must go down whatever happened; its worktree mount dies with it.
+		if (container) await deps.stopContainer(container).catch(() => undefined);
 		// Failed runs keep their worktree for a human to pick up; successful and
 		// budget-aborted runs clean up when configured.
 		if (config.cleanupWorktrees && record.status !== "failed") {

@@ -4,14 +4,17 @@
  * system prompt, and the model/auth runtime.
  */
 
+import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import {
 	createAgentSession,
+	createBashToolDefinition,
 	DefaultResourceLoader,
 	getAgentDir,
 	type InlineExtension,
 	ModelRuntime,
 	SessionManager,
 	SettingsManager,
+	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { RunConfig } from "../config.ts";
 import { type SafetyGateState, safetyGateExtension } from "../safety/extension.ts";
@@ -28,6 +31,26 @@ export interface CreatedSession {
 }
 
 const TOOL_SET = ["read", "bash", "edit", "write", "grep", "todo"] as const;
+
+/**
+ * Tool wiring: when a container-backed executor is provided, the built-in bash
+ * tool is swapped for one with the same schema but custom operations — the
+ * agent sees an identical tool while its commands run inside the container.
+ */
+export function resolveToolWiring(
+	cwd: string,
+	bashOperations: BashOperations | undefined,
+): { tools: string[]; excludeTools: string[] | undefined; customTools: ToolDefinition[] | undefined } {
+	if (!bashOperations) return { tools: [...TOOL_SET], excludeTools: undefined, customTools: undefined };
+	// The custom bash tool is the SDK's own definition; the loose ToolDefinition
+	// shape only erases its concrete schema/details generics.
+	const bash = createBashToolDefinition(cwd, { operations: bashOperations }) as unknown as ToolDefinition;
+	return {
+		tools: [...TOOL_SET],
+		excludeTools: ["bash"],
+		customTools: [bash],
+	};
+}
 
 /** Parse a `provider/model-id` string into provider and id. */
 function splitModelSpec(spec: string): { provider: string; id: string } | undefined {
@@ -46,8 +69,10 @@ export async function createFixSession(options: {
 	config: RunConfig;
 	issue: IssueInput;
 	gateState: SafetyGateState;
+	/** Container-backed bash executor; unset uses pi's local shell. */
+	bashOperations?: BashOperations;
 }): Promise<CreatedSession> {
-	const { cwd, config, issue, gateState } = options;
+	const { cwd, config, issue, gateState, bashOperations } = options;
 
 	const extensions: InlineExtension[] = [safetyGateExtension(gateState), { name: "issuepilot-web-tools", factory: webToolsExtension, hidden: true }];
 
@@ -84,12 +109,15 @@ export async function createFixSession(options: {
 		retry: { enabled: true, maxRetries: 2 },
 	});
 
+	const wiring = resolveToolWiring(cwd, bashOperations);
 	const { session } = await createAgentSession({
 		cwd,
 		agentDir: getAgentDir(),
 		model,
 		modelRuntime,
-		tools: [...TOOL_SET],
+		tools: wiring.tools,
+		excludeTools: wiring.excludeTools,
+		customTools: wiring.customTools,
 		thinkingLevel: config.thinkingLevel,
 		resourceLoader,
 		sessionManager: SessionManager.inMemory(cwd),

@@ -32,13 +32,24 @@ function makeDeps(options: {
 	repro?: { ok: true; evidence: { script: string; baseRun: string; fixRun: string } } | { ok: false; reason: string };
 	suite?: SuiteVerification | ((options: { worktree: string; base: string; branch: string; timeoutMs: number }) => SuiteVerification);
 }) {
-	const calls: { git: string[]; comments: string[]; prs: unknown[]; tokens: string[]; removed: string[]; suites: string[] } = {
+	const calls: {
+		git: string[];
+		comments: string[];
+		prs: unknown[];
+		tokens: string[];
+		removed: string[];
+		suites: string[];
+		containers: string[];
+		sessionOptions: Array<{ bashOperations?: unknown }>;
+	} = {
 		git: [],
 		comments: [],
 		prs: [],
 		tokens: [],
 		removed: [],
 		suites: [],
+		containers: [],
+		sessionOptions: [],
 	};
 	const deps: WorkerDeps = {
 		createGithubClient: (_repo, token) => {
@@ -100,7 +111,26 @@ function makeDeps(options: {
 		removeWorktree: async (path) => {
 			calls.removed.push(path);
 		},
-		createSession: async () => ({ session: options.session, rates: options.rates, dispose: () => {} }),
+		startContainer: async (containerOptions) => {
+			calls.containers.push(`start ${containerOptions.image} ${containerOptions.name} ${containerOptions.worktree}`);
+			return {
+				containerId: "cid123",
+				exec: async (_command, _cwd, execOptions) => {
+					execOptions.onData(Buffer.from(`container: ${_command}`));
+					return { exitCode: 0 };
+				},
+				stop: async () => {
+					calls.containers.push("stop");
+				},
+			};
+		},
+		stopContainer: async () => {
+			calls.containers.push("stop");
+		},
+		createSession: async (sessionOptions) => {
+			calls.sessionOptions.push(sessionOptions);
+			return { session: options.session, rates: options.rates, dispose: () => {} };
+		},
 		now: () => 1_000,
 		randomId: () => "xyz",
 	};
@@ -113,6 +143,21 @@ const _gateState: SafetyGateState = { blocked: [] };
 // environment, so each test re-arms it before resolveConfig reads it.
 beforeEach(() => {
 	process.env.GITHUB_TOKEN = "test-token";
+});
+
+describe("bash tool wiring", () => {
+	it("swaps the built-in bash for a container-backed twin when operations are provided", async () => {
+		const { resolveToolWiring } = await import("../src/agent/session.ts");
+		const plain = resolveToolWiring("C:\\work", undefined);
+		expect(plain.excludeTools).toBeUndefined();
+		expect(plain.customTools).toBeUndefined();
+		expect(plain.tools).toContain("bash");
+
+		const contained = resolveToolWiring("C:\\work", { exec: async () => ({ exitCode: 0 }) });
+		expect(contained.excludeTools).toEqual(["bash"]);
+		expect(contained.customTools?.length).toBe(1);
+		expect((contained.customTools?.at(0) as { name: string } | undefined)?.name).toBe("bash");
+	});
 });
 
 describe("worker pipeline", () => {
@@ -209,6 +254,54 @@ describe("worker pipeline", () => {
 		expect(result.record.status).toBe("failed");
 		expect(result.record.failureCategory).toBe("no_changes");
 		expect(calls.comments.length).toBe(0);
+	});
+
+	it("routes agent bash through a per-run container when execImage is set", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false, execImage: "node:24-slim" });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("pr_opened");
+		expect(result.record.containerImage).toBe("node:24-slim");
+		// name = issuepilot-<run id>, worktree mounted from the run's work dir.
+		const started = calls.containers.find((entry) => entry.startsWith("start node:24-slim issuepilot-"));
+		expect(started).toBeDefined();
+		expect(started?.includes(" work/")).toBe(true);
+		// The session must receive a container-backed bash executor.
+		expect(calls.sessionOptions[0]?.bashOperations).toBeDefined();
+		expect(calls.containers.filter((entry) => entry === "stop").length).toBe(1);
+	});
+
+	it("stops the container even when the run fails with an infra error", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: false, stat: "" } });
+		deps.git.collectChanges = async () => {
+			throw new Error("git exploded");
+		};
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false, execImage: "node:24-slim" });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("failed");
+		expect(result.record.failureCategory).toBe("infra_error");
+		expect(calls.containers.filter((entry) => entry === "stop").length).toBe(1);
+	});
+
+	it("never starts a container when execImage is unset", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+
+		const result = await runIssue(config, deps);
+		expect(result.record.status).toBe("pr_opened");
+		expect(result.record.containerImage).toBeUndefined();
+		expect(calls.containers.length).toBe(0);
+		expect(calls.sessionOptions[0]?.bashOperations).toBeUndefined();
 	});
 
 	it("classifies blocked reasons from the machine-readable category token", async () => {
