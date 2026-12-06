@@ -37,9 +37,10 @@ Environment:
                               filtered from every agent tool environment)
   ISSUEPILOT_CLEANUP_WORKTREES  set to 0 to keep worktrees of successful and
                               budget-aborted runs (failed runs always keep theirs)
-  ISSUEPILOT_TIMEOUT_MINUTES  wall-clock cap per run (default 30)
+  ISSUEPILOT_TIMEOUT_MINUTES  wall-clock cap per run (default 60)
   ISSUEPILOT_SUITE_TIMEOUT_MINUTES  wall-clock cap for the worker's test-suite
                               rerun before delivery (default 10)
+  ISSUEPILOT_COMMENT          set to 0 to stop posting progress comments
   ISSUEPILOT_GIT_PROTOCOL     https (default) or ssh, for clone and push
   ISSUEPILOT_EXEC_IMAGE       Docker image for per-run container isolation: the
                               agent's bash tool runs inside a container built from

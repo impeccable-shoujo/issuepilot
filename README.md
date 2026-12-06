@@ -15,8 +15,9 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
 
 - **Never pushes to the default branch. Never merges.** The agent commits on a
   dedicated `issuepilot/issue-<n>` branch (one branch per issue: reruns
-  force-push the same branch, and any open PR updates in place); the worker
-  opens a **draft** PR for human review.
+  force-push the same branch, so an open PR picks up the new commits; its title
+  and body keep the text from the first run); the worker opens a **draft** PR
+  for human review.
 - **The agent cannot touch GitHub.** A tool-call safety gate blocks `git push`,
   `gh` mutations, `sudo`, piped shell downloads, and destructive deletes; the
   blocked commands are recorded in the run record. The worker's GitHub token
@@ -134,7 +135,8 @@ CLI flags override the environment: `--model`, `--budget-usd`,
 
 ### Docker sandbox
 
-Two layers, strongest first:
+Two isolation layers, strongest first (the third item below is the `serve`
+deployment recipe):
 
 1. **Per-run container isolation** — set `ISSUEPILOT_EXEC_IMAGE` (or
    `--exec-image`) to a Docker image that has a POSIX shell, git, and the
@@ -198,7 +200,8 @@ checks; `docker logs issuepilot-serve` shows per-delivery decisions
 ## Run records
 
 Every run writes one JSON file to `runs/` (gitignored): status
-(`pr_opened` / `failed` / `budget_exceeded`), failure category, phase timings,
+(`pr_opened` / `failed` / `budget_exceeded`), failure category, session
+start/finish timestamps,
 token usage and cost, blocked commands, the PR link, the worker-rerun
 reproduction evidence, the worker-rerun test-suite evidence, and `baseCommit`
 — the commit the clone started from, which `issuepilot eval` uses as the
