@@ -163,6 +163,43 @@ describe("suite verification", () => {
 		if (!result.ok) expect(result.reason).toContain("the base commit has no test script to compare against");
 	});
 
+	it("classifies a missing test runner as suite_not_runnable, not tests_failed", async () => {
+		const repo = await makeRepo({ fixRunner: "process.exit(1);\n" });
+
+		const result = await withTrees(repo, (trees) =>
+			verifySuite({
+				...trees,
+				timeoutMs: TIMEOUT_MS,
+				runFor: () => async () => ({ code: 127, output: "sh: vitest: command not found" }),
+			}),
+		);
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.category).toBe("suite_not_runnable");
+			expect(result.reason).toContain("dependencies");
+		}
+	});
+
+	it("classifies a base snapshot that cannot run the suite as suite_not_runnable", async () => {
+		const repo = await makeRepo({ baseRunner: "process.exit(0);\n", fixRunner: "process.exit(1);\n" });
+
+		const result = await withTrees(repo, (trees) =>
+			verifySuite({
+				...trees,
+				timeoutMs: TIMEOUT_MS,
+				runFor: (dir) => async () =>
+					dir.includes("base") ? { code: 127, output: "command not found" } : { code: 1, output: "1 failing" },
+			}),
+		);
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.category).toBe("suite_not_runnable");
+			expect(result.reason).toContain("base commit");
+		}
+	});
+
 	it("routes the suite through an injected runner (container mode) without touching host npm", async () => {
 		const repo = await makeRepo({ baseRunner: "process.exit(0);\n", fixRunner: 'console.log("fix");\nprocess.exit(0);\n' });
 		const runs: Array<{ dir: string; command: string[]; timeoutMs: number }> = [];

@@ -22,6 +22,7 @@ export type FailureCategory =
 	| "cannot_reproduce"
 	| "no_reproduction_evidence"
 	| "tests_failed"
+	| "suite_not_runnable"
 	| "gate_blocked"
 	| "diff_too_large"
 	| "budget"

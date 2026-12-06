@@ -406,9 +406,9 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			addedFiles: added,
 		});
 		if (!suite.ok) {
-			const result = await finish(`Test suite rejected: ${suite.reason}. No PR opened.`, "tests_failed");
+			const result = await finish(`Test suite rejected: ${suite.reason}`, suite.category);
 			await comment(
-				`IssuePilot stopped: the project test suite fails on the fix.\n\n${suite.reason}\n\nNo PR was opened. The work is on branch \`${branch}\` if a human wants to pick it up.`,
+				`IssuePilot stopped: the project test suite did not pass on the fix.\n\n${suite.reason}\n\nNo PR was opened. The work is on branch \`${branch}\` if a human wants to pick it up.`,
 			);
 			return result;
 		}

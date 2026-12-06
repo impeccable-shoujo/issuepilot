@@ -467,6 +467,7 @@ describe("worker pipeline", () => {
 			changes: { dirty: true, stat: " src/x.ts | 2 +" },
 			suite: {
 				ok: false,
+				category: "tests_failed",
 				reason: "test suite passed at the base commit but fails on the fixed code (exit 1)\nboom",
 			},
 		});
@@ -480,8 +481,28 @@ describe("worker pipeline", () => {
 		expect(result.prUrl).toBeUndefined();
 		expect(calls.prs.length).toBe(0);
 		expect(calls.git.some((entry) => entry.startsWith("push"))).toBe(false);
-		expect(calls.comments.at(-1)).toContain("test suite fails on the fix");
+		expect(calls.comments.at(-1)).toContain("did not pass on the fix");
 		expect(calls.comments.at(-1)).toContain("issuepilot/issue-42");
+	});
+
+	it("records suite_not_runnable instead of tests_failed when the suite cannot run", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({
+			session,
+			changes: { dirty: true, stat: " src/x.ts | 2 +" },
+			suite: {
+				ok: false,
+				category: "suite_not_runnable",
+				reason: "test suite could not run on the fixed code (exit 127)",
+			},
+		});
+
+		const result = await runIssue(testConfig({ comment: true }), deps);
+
+		expect(result.record.status).toBe("failed");
+		expect(result.record.failureCategory).toBe("suite_not_runnable");
+		expect(calls.prs.length).toBe(0);
 	});
 
 	it("opens the PR when a suite failure is pre-existing, recording the evidence", async () => {

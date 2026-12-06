@@ -17,7 +17,22 @@ import type { SuiteEvidence } from "./runs.ts";
 export type SuiteVerification =
 	/** `evidence` is undefined when the repo has no detectable test script. */
 	| { ok: true; evidence: SuiteEvidence | undefined }
-	| { ok: false; reason: string };
+	| { ok: false; reason: string; category: "tests_failed" | "suite_not_runnable" };
+
+/** Output markers for a suite that never reached the test runner. */
+const NOT_RUNNABLE_PATTERNS: readonly RegExp[] = [
+	/command not found/i,
+	/is not recognized as an internal or external command/i,
+	/no such file or directory/i,
+	/\bENOENT\b/i,
+	/cannot find module/i,
+	/missing script/i,
+];
+
+/** True when the command could not run at all (missing binary/dependency), not when tests failed. */
+export function suiteCouldNotRun(run: CommandRunResult): boolean {
+	return run.code === 126 || run.code === 127 || NOT_RUNNABLE_PATTERNS.some((pattern) => pattern.test(run.output));
+}
 
 export interface SuiteCommand {
 	/** Raw argv, so the same command works through the host shell and container exec. */
@@ -120,7 +135,7 @@ export async function verifySuite(options: {
 	try {
 		suite = await detectSuite(fixTree);
 	} catch (error) {
-		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+		return { ok: false, reason: error instanceof Error ? error.message : String(error), category: "suite_not_runnable" };
 	}
 	if (!suite) {
 		const added = (options.addedFiles ?? []).filter(looksLikeTest);
@@ -128,6 +143,7 @@ export async function verifySuite(options: {
 			return {
 				ok: false,
 				reason: `fix adds test files (${added.join(", ")}) but no test suite command was detected; set ISSUEPILOT_TEST_COMMAND`,
+				category: "suite_not_runnable",
 			};
 		}
 		return { ok: true, evidence: undefined };
@@ -141,6 +157,13 @@ export async function verifySuite(options: {
 			evidence: { command: suite.label, status: "passed", fixRun: summarizeRun(fixRun), baseRun: undefined },
 		};
 	}
+	if (suiteCouldNotRun(fixRun)) {
+		return {
+			ok: false,
+			category: "suite_not_runnable",
+			reason: `test suite could not run on the fixed code (exit ${fixRun.code}); the verification image or worktree is missing the repo's dependencies\n${fixRun.output}`,
+		};
+	}
 
 	// The suite fails on the fix. Compare against the base snapshot: already red
 	// there means pre-existing; green there means the fix broke it.
@@ -148,13 +171,22 @@ export async function verifySuite(options: {
 	if (!baseSuite) {
 		return {
 			ok: false,
+			category: "tests_failed",
 			reason: `test suite fails on the fixed code (exit ${fixRun.code}) and the base commit has no test script to compare against\n${fixRun.output}`,
 		};
 	}
 	const baseRun = await runFor(baseTree)(suite.argv, timeoutMs);
+	if (suiteCouldNotRun(baseRun)) {
+		return {
+			ok: false,
+			category: "suite_not_runnable",
+			reason: `the test suite could not run at the base commit (exit ${baseRun.code}), so the fix's suite result cannot be compared\n${baseRun.output}`,
+		};
+	}
 	if (baseRun.code === 0) {
 		return {
 			ok: false,
+			category: "tests_failed",
 			reason: `test suite passed at the base commit but fails on the fixed code (exit ${fixRun.code})\n${fixRun.output}`,
 		};
 	}
