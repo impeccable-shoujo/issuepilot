@@ -13,6 +13,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
+import { agentSafeEnv } from "./config.ts";
 
 /** Where the run's worktree is mounted inside the container. */
 const WORK_MOUNT = "/work";
@@ -76,8 +77,8 @@ export function dockerRunArgs(image: string, name: string, worktree: string): st
 /** `docker exec` arguments for one command: fresh shell at the mount, env inline. Pure; testable. */
 export function dockerExecArgs(containerId: string, command: string, env: NodeJS.ProcessEnv | undefined): string[] {
 	const args = ["exec", "--workdir", WORK_MOUNT];
-	for (const [key, value] of Object.entries(env ?? {})) {
-		if (value !== undefined && value !== "") args.push("-e", `${key}=${value}`);
+	for (const [key, value] of Object.entries(agentSafeEnv(env ?? {}))) {
+		if (value !== "") args.push("-e", `${key}=${value}`);
 	}
 	return [...args, containerId, "sh", "-c", command];
 }
@@ -90,8 +91,8 @@ export function dockerExecArgs(containerId: string, command: string, env: NodeJS
  */
 export function dockerArgvExecArgs(containerId: string, command: string[], env: NodeJS.ProcessEnv | undefined, interactive = false): string[] {
 	const args = ["exec", ...(interactive ? ["-i"] : []), "--workdir", WORK_MOUNT];
-	for (const [key, value] of Object.entries(env ?? {})) {
-		if (value !== undefined && value !== "") args.push("-e", `${key}=${value}`);
+	for (const [key, value] of Object.entries(agentSafeEnv(env ?? {}))) {
+		if (value !== "") args.push("-e", `${key}=${value}`);
 	}
 	return [...args, containerId, ...command];
 }

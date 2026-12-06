@@ -20,8 +20,9 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
 - **The agent cannot touch GitHub.** A tool-call safety gate blocks `git push`,
   `gh` mutations, `sudo`, piped shell downloads, and destructive deletes; the
   blocked commands are recorded in the run record. The worker's GitHub token
-  never enters the agent environment: it is scrubbed from the process before
-  the session starts and injected per gh call.
+  stays in the worker process and is injected per `gh`/`git` call; every agent
+  tool — host bash and container exec alike — receives an environment with
+  worker credentials filtered out.
 - **The gate is a speed bump, not a boundary.** The safety gate is plain
   string matching on the agent's bash commands, so indirection bypasses it: a
   script written to disk and executed, interpreters like `node -e`, encoded
@@ -139,8 +140,10 @@ Two layers, strongest first:
    travel as raw argv or positional shell parameters, never interpolated, so
    agent-controlled text cannot inject into the worker's commands; paths are
    translated host→`/work` and rejected outside the worktree. The gate stays
-   on as a second layer. The API key never enters the container: the session,
-   and therefore the key, stays in the worker process.
+  on as a second layer. Worker credentials — the API key, GitHub token, and
+  webhook secret — never enter the container: the session stays in the worker
+  process, and every `docker exec` environment is filtered before it reaches
+  argv.
 
 2. **Whole-bot container** — run the entire bot in a container
    with no host access:

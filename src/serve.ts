@@ -60,6 +60,10 @@ export function createServeServer(serve: ServeConfig, deps: Partial<ServeDeps> =
 	const run = deps.runIssue ?? ((config: RunConfig) => runIssue(config));
 	const log = deps.log ?? ((message: string) => console.error(`[issuepilot] ${message}`));
 	const queue = new TaskQueue((key, error) => log(`run ${key} crashed: ${error instanceof Error ? error.message : error}`));
+	// Resolve once when the listener starts. A run must never depend on
+	// process.env at execution time: earlier deliveries may have changed it,
+	// and every delivery needs the same worker-held credentials.
+	const baseConfig = resolveConfig({ repo: "", issue: 0 });
 
 	const server = createServer((request, response) => {
 		handleRequest(request, response).catch((error: unknown) => {
@@ -98,7 +102,7 @@ export function createServeServer(serve: ServeConfig, deps: Partial<ServeDeps> =
 		const key = `${repo}#${issue}`;
 		const enqueued = queue.enqueue(key, async () => {
 			log(`run ${key} started`);
-			await run(resolveConfig({ repo, issue }));
+			await run({ ...baseConfig, repo, issue });
 			log(`run ${key} finished`);
 		});
 		if (enqueued === "duplicate") {

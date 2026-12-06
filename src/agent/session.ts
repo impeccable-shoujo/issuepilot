@@ -9,6 +9,7 @@ import {
 	createAgentSession,
 	createBashToolDefinition,
 	createEditToolDefinition,
+	createLocalBashOperations,
 	createReadToolDefinition,
 	createWriteToolDefinition,
 	DefaultResourceLoader,
@@ -19,7 +20,7 @@ import {
 	SettingsManager,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { RunConfig } from "../config.ts";
+import { agentSafeEnv, type RunConfig } from "../config.ts";
 import type { ContainerRun } from "../container.ts";
 import { createContainerFileTools } from "../container-fs.ts";
 import { type SafetyGateState, safetyGateExtension } from "../safety/extension.ts";
@@ -58,7 +59,15 @@ export function resolveToolWiring(
 	cwd: string,
 	containerRuntime: ContainerRuntime | undefined,
 ): { tools: string[]; excludeTools: string[] | undefined; customTools: ToolDefinition[] | undefined } {
-	if (!containerRuntime) return { tools: [...TOOL_SET], excludeTools: undefined, customTools: undefined };
+	if (!containerRuntime) {
+		// Host mode uses the SDK's own shell backend, with worker secrets
+		// stripped from the environment it hands to every command.
+		const localBash = createLocalBashOperations();
+		const exec: BashOperations["exec"] = (command, directory, options) =>
+			localBash.exec(command, directory, { ...options, env: agentSafeEnv(options.env ?? process.env) });
+		const bash = createBashToolDefinition(cwd, { operations: { exec } }) as unknown as ToolDefinition;
+		return { tools: [...TOOL_SET], excludeTools: ["bash"], customTools: [bash] };
+	}
 	// The custom tool definitions are the SDK's own; the loose ToolDefinition
 	// shape only erases their concrete schema/details generics.
 	const fileTools = createContainerFileTools(containerRuntime, cwd);
@@ -122,9 +131,6 @@ export async function createFixSession(options: {
 	if (model && config.apiKey) {
 		await modelRuntime.setRuntimeApiKey(model.provider, config.apiKey);
 	}
-	// The agent's bash tool inherits this process environment; the worker's
-	// API key has been handed to the runtime, so it must not stay visible.
-	delete process.env.ISSUEPILOT_API_KEY;
 	const settingsManager = SettingsManager.inMemory({
 		compaction: { enabled: true },
 		retry: { enabled: true, maxRetries: 2 },

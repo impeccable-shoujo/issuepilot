@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildSystemPrompt, type IssueInput } from "../src/agent/prompt.ts";
-import { loadDotEnv, parseIssueRef, resolveConfig, resolveServeConfig } from "../src/config.ts";
+import { agentSafeEnv, loadDotEnv, parseIssueRef, resolveConfig, resolveServeConfig } from "../src/config.ts";
 import { parseOutcome } from "../src/outcome.ts";
 
 describe("prompt builder", () => {
@@ -86,6 +86,22 @@ describe("config", () => {
 
 	it("ignores a missing .env file", () => {
 		expect(() => loadDotEnv(join(tmpdir(), "issuepilot-dotenv-missing", ".env"))).not.toThrow();
+	});
+
+	it("filters worker secrets from every agent-visible environment", () => {
+		const safe = agentSafeEnv({
+			PATH: "/usr/bin",
+			PI_SESSION: "abc",
+			GITHUB_TOKEN: "gh",
+			GH_TOKEN: "gh",
+			ISSUEPILOT_GITHUB_TOKEN: "gh",
+			ISSUEPILOT_API_KEY: "model",
+			ISSUEPILOT_WEBHOOK_SECRET: "hook",
+			ISSUEPILOT_PUSH_TOKEN: "push",
+			BRAVE_API_KEY: "search",
+			AWS_SECRET_ACCESS_KEY: "aws",
+		});
+		expect(safe).toEqual({ PATH: "/usr/bin", PI_SESSION: "abc" });
 	});
 
 	it("resolves serve port and trigger label with flag overrides", () => {

@@ -52,6 +52,23 @@ function envNumber(value: string | undefined, fallback: number): number {
 
 const THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
 
+/**
+ * Environment keys that must never reach an agent tool, whether the tool runs
+ * on the host or inside a container. Worker credentials are injected into the
+ * worker's own child processes per call; filtering here keeps them out of the
+ * agent's shell without deleting them from `process.env` (the long-lived
+ * `serve` process needs them for every subsequent run).
+ */
+const AGENT_SECRET_ENV = /^(?:.*(?:_TOKEN|_KEY|_SECRET|_PASSWORD)|GITHUB_TOKEN|GH_TOKEN)$/i;
+
+export function agentSafeEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+	const safe: Record<string, string> = {};
+	for (const [key, value] of Object.entries(env)) {
+		if (value !== undefined && !AGENT_SECRET_ENV.test(key)) safe[key] = value;
+	}
+	return safe;
+}
+
 /** Validate ISSUEPILOT_THINKING (trust boundary: environment input). */
 function parseThinkingLevel(value: string | undefined): "minimal" | "low" | "medium" | "high" | undefined {
 	if (!value) return undefined;

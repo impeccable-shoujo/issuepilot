@@ -138,21 +138,8 @@ const CLAIM_PLAN = [
 	"6. Deliver: push a branch and open a draft PR",
 ].join("\n");
 
-/**
- * Remove worker-held GitHub credentials from the process environment. The
- * agent session shares this process — its bash tool and fetch tool see the
- * environment, so the token must not be in it. Callers keep their copy in
- * config (resolved before this runs).
- */
-export function scrubGitHubCredentials(): void {
-	for (const name of ["GITHUB_TOKEN", "ISSUEPILOT_GITHUB_TOKEN", "GH_TOKEN"]) {
-		delete process.env[name];
-	}
-}
-
 /** Run the full pipeline for one issue. */
 export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEPS): Promise<WorkerResult> {
-	scrubGitHubCredentials();
 	const client = deps.createGithubClient(config.repo, config.githubToken);
 	const runId = makeRunId(new Date(), config.issue);
 	const gateState: SafetyGateState = { blocked: [] };

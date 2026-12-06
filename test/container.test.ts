@@ -10,6 +10,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { hostCommandRunner } from "../src/command-run.ts";
 import { createContainerExec, createContainerRun, dockerArgvExecArgs, dockerExecArgs, dockerRunArgs, startContainer } from "../src/container.ts";
 import { createContainerFileTools } from "../src/container-fs.ts";
 
@@ -33,6 +34,26 @@ describe("docker argument builders", () => {
 		const id = args.indexOf("cid123");
 		expect(id).toBeGreaterThan(0);
 		expect(args.slice(id + 1)).toEqual(["sh", "-c", "npm test"]);
+	});
+
+	it("does not put worker secrets into bash exec argv", () => {
+		const args = dockerExecArgs("cid123", "env", {
+			PATH: "/usr/bin",
+			ISSUEPILOT_WEBHOOK_SECRET: "hook-secret",
+			GITHUB_TOKEN: "worker-token",
+			ISSUEPILOT_API_KEY: "model-key",
+		});
+		expect(args).toContain("PATH=/usr/bin");
+		expect(args.filter((arg) => arg === "-e")).toHaveLength(1);
+		expect(args.join(" ")).not.toContain("hook-secret");
+		expect(args.join(" ")).not.toContain("worker-token");
+		expect(args.join(" ")).not.toContain("model-key");
+	});
+
+	it("does not put worker secrets into raw argv exec", () => {
+		const args = dockerArgvExecArgs("cid123", ["sh", "-c", "env"], { ISSUEPILOT_WEBHOOK_SECRET: "hook-secret", HOME: "/root" });
+		expect(args).toContain("HOME=/root");
+		expect(args).not.toContain("ISSUEPILOT_WEBHOOK_SECRET=hook-secret");
 	});
 
 	it("builds exec args without env flags when env is empty", () => {
@@ -204,6 +225,25 @@ describe("createContainerExec", () => {
 		const result = await promise;
 		expect(state.killed).toBe(true);
 		expect(result.exitCode).toBe(143);
+	});
+});
+
+describe("host untrusted-code runner", () => {
+	it("does not expose worker secrets to repro scripts", async () => {
+		const previous = process.env.ISSUEPILOT_WEBHOOK_SECRET;
+		process.env.ISSUEPILOT_WEBHOOK_SECRET = "hook-secret";
+		try {
+			const run = hostCommandRunner(process.cwd());
+			const result = await run(
+				[process.execPath, "-e", "process.stdout.write(process.env.ISSUEPILOT_WEBHOOK_SECRET || '')"],
+				10_000,
+			);
+			expect(result.code).toBe(0);
+			expect(result.output).toBe("");
+		} finally {
+			if (previous === undefined) delete process.env.ISSUEPILOT_WEBHOOK_SECRET;
+			else process.env.ISSUEPILOT_WEBHOOK_SECRET = previous;
+		}
 	});
 });
 

@@ -142,6 +142,46 @@ describe("webhook server", () => {
 		handle.server.close();
 	});
 
+	it("retains startup credentials for every sequential delivery", async () => {
+		const previousToken = process.env.GITHUB_TOKEN;
+		const previousKey = process.env.ISSUEPILOT_API_KEY;
+		process.env.GITHUB_TOKEN = "serve-token";
+		process.env.ISSUEPILOT_API_KEY = "serve-key";
+		const configs: RunConfig[] = [];
+		const handle = createServeServer(SERVE, {
+			runIssue: async (config) => {
+				configs.push(config);
+			},
+			log: () => undefined,
+		});
+		// The environment may no longer hold credentials when the second
+		// delivery arrives; each run must still see the startup snapshot.
+		delete process.env.GITHUB_TOKEN;
+		delete process.env.ISSUEPILOT_API_KEY;
+		try {
+			const port = await listen(handle);
+			const body = issuePayload();
+			const headers = { "x-github-event": "issues", "x-hub-signature-256": sign(body) };
+			expect((await post(port, "/webhook", body, headers)).status).toBe(202);
+			await handle.queue.idle();
+			expect((await post(port, "/webhook", body, headers)).status).toBe(202);
+			await handle.queue.idle();
+			expect(configs).toHaveLength(2);
+			for (const config of configs) {
+				expect(config.repo).toBe("owner/repo");
+				expect(config.issue).toBe(42);
+				expect(config.githubToken).toBe("serve-token");
+				expect(config.apiKey).toBe("serve-key");
+			}
+		} finally {
+			handle.server.close();
+			if (previousToken === undefined) delete process.env.GITHUB_TOKEN;
+			else process.env.GITHUB_TOKEN = previousToken;
+			if (previousKey === undefined) delete process.env.ISSUEPILOT_API_KEY;
+			else process.env.ISSUEPILOT_API_KEY = previousKey;
+		}
+	});
+
 	it("refuses oversized payloads with 413", async () => {
 		const handle = createServeServer(SERVE, {
 			runIssue: async () => {

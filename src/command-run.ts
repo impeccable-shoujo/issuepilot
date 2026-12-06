@@ -9,6 +9,7 @@
  */
 
 import { execFile } from "node:child_process";
+import { agentSafeEnv } from "./config.ts";
 import type { ContainerRun, ContainerRunResult } from "./container.ts";
 
 export interface CommandRunResult {
@@ -34,7 +35,7 @@ export function hostCommandRunner(cwd: string): CommandRunner {
 			execFile(
 				command[0],
 				command.slice(1),
-				{ cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+				{ cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: agentSafeEnv() },
 				(error, stdout, stderr) => {
 					const timedOut = error !== null && "killed" in error && error.killed === true;
 					const code = timedOut ? 124 : typeof error?.code === "number" ? error.code : error ? 1 : 0;

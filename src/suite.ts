@@ -10,6 +10,7 @@ import { exec } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type CommandRunner, type CommandRunResult, formatCommandOutput } from "./command-run.ts";
+import { agentSafeEnv } from "./config.ts";
 import { checkoutBranch, checkoutCommit } from "./git.ts";
 import type { SuiteEvidence } from "./runs.ts";
 
@@ -38,7 +39,7 @@ async function testScript(worktree: string): Promise<string | undefined> {
 function hostSuiteRunner(cwd: string): CommandRunner {
 	return (command, timeoutMs) =>
 		new Promise((resolve) => {
-			exec(command.join(" "), { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+			exec(command.join(" "), { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: agentSafeEnv() }, (error, stdout, stderr) => {
 				const timedOut = error !== null && "killed" in error && error.killed === true;
 				const code = timedOut ? 124 : typeof error?.code === "number" ? error.code : error ? 1 : 0;
 				resolve({ code, output: formatCommandOutput(`${stdout}\n${stderr}`.trim(), timedOut, 1500, timeoutMs) });

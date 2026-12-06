@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { resolveConfig } from "../src/config.ts";
+import { agentSafeEnv, resolveConfig } from "../src/config.ts";
 import type { SuiteEvidence } from "../src/runs.ts";
 import type { SafetyGateState } from "../src/safety/extension.ts";
 import type { SuiteVerification } from "../src/suite.ts";
@@ -151,8 +151,7 @@ function makeDeps(options: {
 
 const _gateState: SafetyGateState = { blocked: [] };
 
-// The delivery path requires a token to push; runIssue scrubs it from the
-// environment, so each test re-arms it before resolveConfig reads it.
+// The delivery path requires a token to push; resolveConfig reads it here.
 beforeEach(() => {
 	process.env.GITHUB_TOKEN = "test-token";
 });
@@ -161,8 +160,8 @@ describe("container tool wiring", () => {
 	it("swaps every file tool for a container-backed twin when a runtime is provided", async () => {
 		const { resolveToolWiring } = await import("../src/agent/session.ts");
 		const plain = resolveToolWiring("C:\\work", undefined);
-		expect(plain.excludeTools).toBeUndefined();
-		expect(plain.customTools).toBeUndefined();
+		expect(plain.excludeTools).toEqual(["bash"]);
+		expect(plain.customTools?.map((tool) => (tool as { name: string }).name)).toEqual(["bash"]);
 		expect(plain.tools).toContain("bash");
 
 		const contained = resolveToolWiring("C:\\work", {
@@ -476,7 +475,7 @@ describe("worker pipeline", () => {
 		expect(calls.comments.at(-1)).toContain("wall-clock cap");
 	});
 
-	it("holds the GitHub token in the worker and scrubs it from the agent environment", async () => {
+	it("keeps the worker token available across runs but out of the agent environment", async () => {
 		const { runIssue } = await import("../src/worker.ts");
 		process.env.GITHUB_TOKEN = "worker-secret";
 		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
@@ -486,9 +485,9 @@ describe("worker pipeline", () => {
 		await runIssue(config, deps);
 
 		expect(calls.tokens).toEqual(["worker-secret"]);
-		expect(process.env.GITHUB_TOKEN).toBeUndefined();
-		expect(process.env.ISSUEPILOT_GITHUB_TOKEN).toBeUndefined();
-		expect(process.env.GH_TOKEN).toBeUndefined();
+		expect(process.env.GITHUB_TOKEN).toBe("worker-secret");
+		expect(agentSafeEnv()).not.toHaveProperty("GITHUB_TOKEN");
+		expect(resolveConfig({ repo: "owner/repo", issue: 43 })).toMatchObject({ githubToken: "worker-secret" });
 	});
 
 	it("cleans up the worktree on success and budget abort, keeps it on failure", async () => {
