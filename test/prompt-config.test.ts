@@ -22,6 +22,18 @@ describe("prompt builder", () => {
 		expect(prompt).toContain("@alice: also on Windows");
 	});
 
+	it("caps untrusted issue text before it reaches the prompt", () => {
+		const prompt = buildSystemPrompt({
+			...issue,
+			title: "t".repeat(600),
+			body: "b".repeat(25_000),
+			comments: ["c".repeat(5_000)],
+		});
+		expect(prompt).toContain("[title truncated at 500 characters]");
+		expect(prompt).toContain("[issue body truncated at 20000 characters]");
+		expect(prompt).toContain("[comment truncated at 4000 characters]");
+	});
+
 	it("states the six phases and the RESULT contract", () => {
 		const prompt = buildSystemPrompt(issue);
 		for (const phase of ["Understand", "Reproduce", "Locate", "Fix", "Verify", "Deliver"]) {

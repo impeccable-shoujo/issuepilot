@@ -30,17 +30,30 @@ Follow this loop:
 5. Verify: your reproduction fails before the fix and passes after it; the project's full test suite or build passes.
 6. Deliver: commit on the current branch, then finish with exactly one RESULT line (see below).`;
 
+/** Input caps: an issue is untrusted text and goes straight into the prompt. */
+const MAX_TITLE_CHARS = 500;
+const MAX_BODY_CHARS = 20_000;
+const MAX_COMMENT_CHARS = 4_000;
+
+function truncate(text: string, maxChars: number, label: string): string {
+	if (text.length <= maxChars) return text;
+	return `${text.slice(0, maxChars)}\n[${label} truncated at ${maxChars} characters]`;
+}
+
 /**
  * Build the agent system prompt for one issue.
  * The RESULT line is a worker contract: the last line of the final message.
  */
 export function buildSystemPrompt(issue: IssueInput): string {
-	const comments = issue.comments.length > 0 ? `\n\nComments:\n${issue.comments.join("\n")}` : "";
+	const comments =
+		issue.comments.length > 0
+			? `\n\nComments:\n${issue.comments.map((comment) => truncate(comment, MAX_COMMENT_CHARS, "comment")).join("\n")}`
+			: "";
 	return `You are a software engineer fixing GitHub issue #${issue.number} in ${issue.repo}.
 
-Issue #${issue.number}: ${issue.title}
+Issue #${issue.number}: ${truncate(issue.title, MAX_TITLE_CHARS, "title")}
 
-${issue.body || "(no description)"}${comments}
+${truncate(issue.body || "(no description)", MAX_BODY_CHARS, "issue body")}${comments}
 
 ${GUIDELINES}
 
