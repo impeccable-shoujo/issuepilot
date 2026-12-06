@@ -130,6 +130,7 @@ placeholders stay unset.
 | `ISSUEPILOT_TIMEOUT_MINUTES` | `60` | Wall-clock cap per run |
 | `ISSUEPILOT_SUITE_TIMEOUT_MINUTES` | `10` | Wall-clock cap for the worker's test-suite rerun before delivery |
 | `ISSUEPILOT_TEST_COMMAND` | auto-detected | Explicit whitespace-separated suite command (e.g. `python -m pytest -q`); shell metacharacters are rejected. Auto-detection covers `package.json` `test`, pytest configs, and a Makefile `test` target |
+| `ISSUEPILOT_SETUP_COMMAND` | unset | Optional setup/dependency command run in each evidence snapshot before the suite (e.g. `npm ci`); same whitespace/metacharacter rules as `ISSUEPILOT_TEST_COMMAND` |
 | `ISSUEPILOT_COMMENT` | `1` (`0` disables) | Post progress comments to the issue |
 | `ISSUEPILOT_RUNS_DIR` | `runs` | Directory for run records |
 | `ISSUEPILOT_WORK_DIR` | `work` | Directory for task worktrees |

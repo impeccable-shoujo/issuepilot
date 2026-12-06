@@ -48,6 +48,8 @@ async function makeRepo(options: RepoOptions): Promise<{ dir: string; base: stri
 	await git("checkout", "-b", "issuepilot/issue-1");
 	await writeFile(join(dir, "package.json"), PACKAGE_JSON);
 	await writeFile(join(dir, "runner.cjs"), options.fixRunner);
+	// Keep the fix commit non-empty even when the fixture's runner is unchanged.
+	await writeFile(join(dir, "fix-marker.txt"), "fix\n");
 	await git("add", "--all");
 	await git("commit", "--message", "fix");
 	return { dir, base, branch: "issuepilot/issue-1" };
@@ -124,7 +126,10 @@ describe("suite verification", () => {
 	});
 
 	it("records a pre-existing failure when the suite is also red at base", async () => {
-		const repo = await makeRepo({ baseRunner: 'console.log("base");\nprocess.exit(1);\n', fixRunner: 'console.log("fix");\nprocess.exit(1);\n' });
+		const repo = await makeRepo({
+			baseRunner: 'console.log("not ok 1 - known failure");\nprocess.exit(1);\n',
+			fixRunner: 'console.log("not ok 1 - known failure");\nprocess.exit(1);\n',
+		});
 
 		const result = await withTrees(repo, (trees) => verifySuite({ ...trees, timeoutMs: TIMEOUT_MS }));
 
@@ -133,6 +138,92 @@ describe("suite verification", () => {
 			expect(result.evidence?.status).toBe("pre_existing_failure");
 			expect(result.evidence?.baseRun).toContain("exit 1");
 			expect(result.evidence?.fixRun).toContain("exit 1");
+		}
+	});
+
+	it("rejects a fix that introduces a new failure on top of a red base suite", async () => {
+		const repo = await makeRepo({ baseRunner: "process.exit(1);\n", fixRunner: "process.exit(1);\n" });
+		const runFor = (dir: string) => async () => ({
+			code: 1,
+			output: dir.includes("base")
+				? "not ok 1 - known failure"
+				: "not ok 1 - known failure\nnot ok 2 - new failure",
+		});
+
+		const result = await withTrees(repo, (trees) => verifySuite({ ...trees, timeoutMs: TIMEOUT_MS, runFor }));
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.category).toBe("tests_failed");
+			expect(result.reason).toContain("new test failure");
+			expect(result.reason).toContain("new failure");
+		}
+	});
+
+	it("fails closed when a red fix and red base have unparseable, different output", async () => {
+		const repo = await makeRepo({ baseRunner: "process.exit(1);\n", fixRunner: "process.exit(1);\n" });
+		const runFor = (dir: string) => async () => ({
+			code: 1,
+			output: dir.includes("base") ? "base crashed" : "fix crashed",
+		});
+
+		const result = await withTrees(repo, (trees) => verifySuite({ ...trees, timeoutMs: TIMEOUT_MS, runFor }));
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.category).toBe("tests_failed");
+			expect(result.reason).toContain("could not be parsed");
+		}
+	});
+
+	it("runs the setup command in the fix snapshot before the suite", async () => {
+		const repo = await makeRepo({ fixRunner: "process.exit(0);\n" });
+		const runs: string[][] = [];
+		const runFor = () => async (command: string[]) => {
+			runs.push(command);
+			return { code: 0, output: "" };
+		};
+
+		const result = await withTrees(repo, (trees) =>
+			verifySuite({ ...trees, timeoutMs: TIMEOUT_MS, setupCommand: "npm ci", runFor }),
+		);
+
+		expect(result.ok).toBe(true);
+		expect(runs).toEqual([
+			["npm", "ci"],
+			["npm", "test"],
+		]);
+	});
+
+	it("reports suite_not_runnable when the setup command fails", async () => {
+		const repo = await makeRepo({ fixRunner: "process.exit(0);\n" });
+		const runFor = () => async (command: string[]) => ({
+			code: command[1] === "ci" ? 1 : 0,
+			output: command[1] === "ci" ? "npm ERR! install failed" : "",
+		});
+
+		const result = await withTrees(repo, (trees) =>
+			verifySuite({ ...trees, timeoutMs: TIMEOUT_MS, setupCommand: "npm ci", runFor }),
+		);
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.category).toBe("suite_not_runnable");
+			expect(result.reason).toContain("setup command failed");
+		}
+	});
+
+	it("rejects a setup command with shell metacharacters", async () => {
+		const repo = await makeRepo({ fixRunner: "process.exit(0);\n" });
+
+		const result = await withTrees(repo, (trees) =>
+			verifySuite({ ...trees, timeoutMs: TIMEOUT_MS, setupCommand: "npm ci; rm -rf /" }),
+		);
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.category).toBe("suite_not_runnable");
+			expect(result.reason).toContain("shell metacharacters");
 		}
 	});
 

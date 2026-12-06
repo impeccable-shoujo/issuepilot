@@ -26,6 +26,8 @@ export interface RunConfig {
 	timeoutMinutes: number;
 	/** Wall-clock cap in minutes for the worker's test-suite rerun before delivery. */
 	suiteTimeoutMinutes: number;
+	/** Optional command run in each evidence snapshot before the test suite. */
+	setupCommand: string | undefined;
 	/** Directory for run records (JSON). */
 	runsDir: string;
 	/** Directory for task worktrees. */
@@ -116,6 +118,7 @@ export function resolveConfig(options: {
 		budgetTokens: options.budgetTokens ?? envNumber(process.env.ISSUEPILOT_BUDGET_TOKENS, DEFAULT_BUDGET_TOKENS),
 		timeoutMinutes: options.timeoutMinutes ?? envNumber(process.env.ISSUEPILOT_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES),
 		suiteTimeoutMinutes: envNumber(process.env.ISSUEPILOT_SUITE_TIMEOUT_MINUTES, DEFAULT_SUITE_TIMEOUT_MINUTES),
+		setupCommand: process.env.ISSUEPILOT_SETUP_COMMAND,
 		runsDir: options.runsDir ?? process.env.ISSUEPILOT_RUNS_DIR ?? "runs",
 		workDir: options.workDir ?? process.env.ISSUEPILOT_WORK_DIR ?? "work",
 		cleanupWorktrees: options.cleanupWorktrees ?? process.env.ISSUEPILOT_CLEANUP_WORKTREES !== "0",

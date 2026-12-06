@@ -34,6 +34,46 @@ export function suiteCouldNotRun(run: CommandRunResult): boolean {
 	return run.code === 126 || run.code === 127 || NOT_RUNNABLE_PATTERNS.some((pattern) => pattern.test(run.output));
 }
 
+const FAILURE_LINE_PATTERNS: readonly RegExp[] = [
+	/^not ok\s+\d+\s*-\s*(.+)$/i,
+	/^(?:✖|✗|×)\s*(.+)$/,
+	/^(?:FAIL|FAILED)\s+(.+)$/i,
+	/^--- FAIL:\s*(.+)$/i,
+	/^●\s*(.+)$/,
+];
+
+/**
+ * Failure identifiers in a suite output, across common frameworks (TAP,
+ * node:test, Jest/Vitest, pytest, Go). Used to compare a red base suite with a
+ * red fix suite: only failures the base did not already have are regressions.
+ */
+export function failureSignatures(output: string): Set<string> {
+	const signatures = new Set<string>();
+	for (const line of output.split("\n")) {
+		const text = line.trim();
+		for (const pattern of FAILURE_LINE_PATTERNS) {
+			const match = pattern.exec(text);
+			if (!match) continue;
+			const signature = match[1]
+				.replace(/\s*\(\d+(?:\.\d+)?\s*(?:ms|s)\)\s*$/i, "")
+				.replace(/\s+-\s+.*$/, "")
+				.replace(/\s+/g, " ")
+				.trim();
+			if (signature) signatures.add(signature);
+			break;
+		}
+	}
+	return signatures;
+}
+
+/** Failures present on the fix but not at base; undefined when the output has no parseable failures. */
+export function newFailures(baseOutput: string, fixOutput: string): string[] | undefined {
+	const base = failureSignatures(baseOutput);
+	const fix = failureSignatures(fixOutput);
+	if (fix.size === 0) return undefined;
+	return [...fix].filter((signature) => !base.has(signature));
+}
+
 export interface SuiteCommand {
 	/** Raw argv, so the same command works through the host shell and container exec. */
 	argv: string[];
@@ -128,9 +168,17 @@ export async function verifySuite(options: {
 	runFor?: (dir: string) => CommandRunner;
 	/** Files added by the fix relative to base, used when no suite is detected. */
 	addedFiles?: string[];
+	/** Optional dependency/setup command run in each snapshot before the suite. */
+	setupCommand?: string;
 }): Promise<SuiteVerification> {
 	const { fixTree, baseTree, timeoutMs } = options;
 	const runFor = options.runFor ?? ((dir: string) => hostSuiteRunner(dir));
+	let setup: SuiteCommand | undefined;
+	try {
+		setup = parseTestCommand(options.setupCommand);
+	} catch (error) {
+		return { ok: false, category: "suite_not_runnable", reason: error instanceof Error ? error.message : String(error) };
+	}
 	let suite: SuiteCommand | undefined;
 	try {
 		suite = await detectSuite(fixTree);
@@ -148,6 +196,18 @@ export async function verifySuite(options: {
 		}
 		return { ok: true, evidence: undefined };
 	}
+	const runSetup = async (tree: string, label: string): Promise<SuiteVerification | undefined> => {
+		if (!setup) return undefined;
+		const result = await runFor(tree)(setup.argv, timeoutMs);
+		if (result.code === 0) return undefined;
+		return {
+			ok: false,
+			category: "suite_not_runnable",
+			reason: `setup command failed on the ${label} snapshot (exit ${result.code}); the snapshot is not runnable\n${result.output}`,
+		};
+	};
+	const fixSetup = await runSetup(fixTree, "fix");
+	if (fixSetup) return fixSetup;
 	const runFix = runFor(fixTree);
 
 	const fixRun = await runFix(suite.argv, timeoutMs);
@@ -175,6 +235,8 @@ export async function verifySuite(options: {
 			reason: `test suite fails on the fixed code (exit ${fixRun.code}) and the base commit has no test script to compare against\n${fixRun.output}`,
 		};
 	}
+	const baseSetup = await runSetup(baseTree, "base");
+	if (baseSetup) return baseSetup;
 	const baseRun = await runFor(baseTree)(suite.argv, timeoutMs);
 	if (suiteCouldNotRun(baseRun)) {
 		return {
@@ -188,6 +250,25 @@ export async function verifySuite(options: {
 			ok: false,
 			category: "tests_failed",
 			reason: `test suite passed at the base commit but fails on the fixed code (exit ${fixRun.code})\n${fixRun.output}`,
+		};
+	}
+	// Both commits are red. A pre-existing failure is not a licence to add new
+	// ones: compare the failure identifiers (TAP / node:test / Jest / pytest /
+	// Go) and reject when the fix introduces failures the base did not have.
+	const added = newFailures(baseRun.output, fixRun.output);
+	if (added === undefined) {
+		if (baseRun.output.trim() !== fixRun.output.trim()) {
+			return {
+				ok: false,
+				category: "tests_failed",
+				reason: `the suite fails at both commits but the failure sets could not be parsed, so the regression cannot be ruled out\nfix output:\n${fixRun.output}\nbase output:\n${baseRun.output}`,
+			};
+		}
+	} else if (added.length > 0) {
+		return {
+			ok: false,
+			category: "tests_failed",
+			reason: `the fix introduces ${added.length} new test failure(s):\n${added.slice(0, 10).join("\n")}\n\nfix output:\n${fixRun.output}`,
 		};
 	}
 	return {

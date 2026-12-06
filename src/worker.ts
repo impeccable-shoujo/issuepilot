@@ -440,6 +440,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			timeoutMs: Math.max(1, Math.min(config.suiteTimeoutMinutes * 60 * 1000, remainingMs())),
 			runFor,
 			addedFiles: added,
+			setupCommand: config.setupCommand,
 		});
 		if (!suite.ok) {
 			const result = await finish(`Test suite rejected: ${suite.reason}`, suite.category);
