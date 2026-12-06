@@ -49,19 +49,36 @@ describe("config", () => {
 	});
 
 	it("uses real-run headroom for the default token and time caps", () => {
-		const config = resolveConfig({ repo: "o/r", issue: 1 });
+		const config = resolveConfig({ repo: "o/r", issue: 1, allowHostExec: true });
 		expect(config.budgetTokens).toBe(500_000);
 		expect(config.timeoutMinutes).toBe(60);
 	});
 
+	it("requires a container image for run unless host execution is explicitly allowed", () => {
+		const previousImage = process.env.ISSUEPILOT_EXEC_IMAGE;
+		const previousAllow = process.env.ISSUEPILOT_ALLOW_HOST_EXEC;
+		delete process.env.ISSUEPILOT_EXEC_IMAGE;
+		delete process.env.ISSUEPILOT_ALLOW_HOST_EXEC;
+		try {
+			expect(() => resolveConfig({ repo: "o/r", issue: 1 })).toThrow(/ISSUEPILOT_EXEC_IMAGE/);
+			expect(resolveConfig({ repo: "o/r", issue: 1, execImage: "node:24-slim" }).execImage).toBe("node:24-slim");
+			expect(resolveConfig({ repo: "o/r", issue: 1, allowHostExec: true }).allowHostExec).toBe(true);
+		} finally {
+			if (previousImage === undefined) delete process.env.ISSUEPILOT_EXEC_IMAGE;
+			else process.env.ISSUEPILOT_EXEC_IMAGE = previousImage;
+			if (previousAllow === undefined) delete process.env.ISSUEPILOT_ALLOW_HOST_EXEC;
+			else process.env.ISSUEPILOT_ALLOW_HOST_EXEC = previousAllow;
+		}
+	});
+
 	it("applies flag overrides over environment defaults", () => {
-		const config = resolveConfig({ repo: "o/r", issue: 1, budgetUsd: 2 });
+		const config = resolveConfig({ repo: "o/r", issue: 1, budgetUsd: 2, allowHostExec: true });
 		expect(config.budgetUsd).toBe(2);
 		expect(config.comment).toBe(true);
 	});
 
 	it("disables comments via flag", () => {
-		const config = resolveConfig({ repo: "o/r", issue: 1, comment: false });
+		const config = resolveConfig({ repo: "o/r", issue: 1, comment: false, allowHostExec: true });
 		expect(config.comment).toBe(false);
 	});
 

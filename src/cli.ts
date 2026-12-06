@@ -18,11 +18,12 @@ interface RunFlags {
 	budgetUsd?: number;
 	timeoutMinutes?: number;
 	execImage?: string;
+	allowHostExec?: boolean;
 	noComment?: boolean;
 }
 
 const USAGE = `Usage:
-  issuepilot run owner/repo#42 [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 60] [--exec-image image] [--no-comment]
+  issuepilot run owner/repo#42 [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 60] [--exec-image image] [--allow-host-exec] [--no-comment]
   issuepilot serve [--port 8080] [--label issuepilot] [--exec-image image]
   issuepilot eval [--repo owner/repo] [--model provider/model-id] [--since YYYY-MM-DD]
 
@@ -43,10 +44,13 @@ Environment:
   ISSUEPILOT_COMMENT          set to 0 to stop posting progress comments
   ISSUEPILOT_GIT_PROTOCOL     https (default) or ssh, for clone and push
   ISSUEPILOT_EXEC_IMAGE       Docker image for per-run container isolation: the
-                              agent's bash tool runs inside a container built from
+                              agent's tools run inside a container built from
                               this image with the worktree mounted at /work.
-                              Requires POSIX shell, git, and the repo's runtime
+                              Required for \`run\` (and for \`serve\`); requires
+                              POSIX shell, git, and the repo's runtime
                               dependencies (e.g. node:24-slim + project deps)
+  ISSUEPILOT_ALLOW_HOST_EXEC  set to 1 to allow \`run\` without a container image
+                              (untrusted issue content then runs as the worker user)
   ISSUEPILOT_WEBHOOK_SECRET   required for \`serve\`: webhook deliveries are
                               HMAC-verified against this shared secret
   ISSUEPILOT_WEBHOOK_PORT     port for \`serve\` (default 8080)
@@ -90,6 +94,9 @@ function parseRunFlags(argv: string[]): { ref: string; flags: RunFlags } | { err
 			}
 			case "--no-comment":
 				flags.noComment = true;
+				break;
+			case "--allow-host-exec":
+				flags.allowHostExec = true;
 				break;
 			default:
 				if (arg.startsWith("--")) return { error: `unknown flag: ${arg}` };
@@ -225,15 +232,22 @@ async function main(argv: string[]): Promise<number> {
 		return 1;
 	}
 
-	const config = resolveConfig({
-		repo: issueRef.repo,
-		issue: issueRef.issue,
-		model: parsed.flags.model,
-		budgetUsd: parsed.flags.budgetUsd,
-		timeoutMinutes: parsed.flags.timeoutMinutes,
-		execImage: parsed.flags.execImage,
-		comment: !parsed.flags.noComment,
-	});
+	let config: ReturnType<typeof resolveConfig>;
+	try {
+		config = resolveConfig({
+			repo: issueRef.repo,
+			issue: issueRef.issue,
+			model: parsed.flags.model,
+			budgetUsd: parsed.flags.budgetUsd,
+			timeoutMinutes: parsed.flags.timeoutMinutes,
+			execImage: parsed.flags.execImage,
+			allowHostExec: parsed.flags.allowHostExec,
+			comment: !parsed.flags.noComment,
+		});
+	} catch (error) {
+		console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+		return 1;
+	}
 
 	console.error(`[issuepilot] run ${config.repo}#${config.issue} model=${config.model ?? "(settings default)"} budget=$${config.budgetUsd} or ${config.budgetTokens} tokens`);
 	const result = await runIssue(config);

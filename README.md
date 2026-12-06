@@ -28,11 +28,13 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
   string matching on the agent's bash commands, so indirection bypasses it: a
   script written to disk and executed, interpreters like `node -e`, encoded
   pipelines. It exists to catch accidents, not to contain a misbehaving
-  model. Two hard boundaries exist today: per-run container isolation (every
-  tool the agent session runs — bash, read, edit, write, grep — plus the
-  repro and suite reruns execute inside a dedicated Docker container with
-  only the worktree mounted, set `ISSUEPILOT_EXEC_IMAGE`), and running the
-  whole bot in Docker (see below).
+  model. The hard boundary is per-run container isolation: every tool the
+  agent session runs — bash, read, edit, write, grep — plus the repro and
+  suite reruns execute inside a dedicated Docker container with only the
+  worktree mounted (`ISSUEPILOT_EXEC_IMAGE`, required for `run` and `serve`).
+  `run` has one explicit opt-out, `--allow-host-exec`, which accepts running
+  untrusted issue content with the worker's own file permissions; running the
+  whole bot in Docker adds a second layer (see below).
 - **Budgeted.** Each run has a spend cap and a wall-clock cap. Spend is computed
   by the worker from token usage and catalog rates; models without pricing fall
   back to a raw token cap. When either cap is hit the session is aborted and
@@ -61,10 +63,16 @@ npm install --ignore-scripts
 
 # one-shot run against a public repo
 GITHUB_TOKEN=ghp_... \
+ISSUEPILOT_EXEC_IMAGE=node:24-slim \
 ISSUEPILOT_MODEL=anthropic/claude-sonnet-4-5 \
 ISSUEPILOT_API_KEY=sk-... \
 npm start -- run owner/repo#42
 ```
+
+`ISSUEPILOT_EXEC_IMAGE` is required: the agent's file tools and the evidence
+reruns must not run with the worker's own permissions. For a throwaway local
+run against a repository you trust, `--allow-host-exec` (or
+`ISSUEPILOT_ALLOW_HOST_EXEC=1`) accepts host execution explicitly.
 
 Output: a draft PR URL on stdout, a run record in `runs/`, and progress
 comments on the issue.
@@ -123,7 +131,8 @@ placeholders stay unset.
 | `ISSUEPILOT_WORK_DIR` | `work` | Directory for task worktrees |
 | `ISSUEPILOT_CLEANUP_WORKTREES` | `1` (`0` keeps them) | Remove worktrees of successful and budget-aborted runs; failed runs always keep theirs for inspection |
 | `ISSUEPILOT_GIT_PROTOCOL` | `https` (`ssh` uses local keys) | Transport for clone and push |
-| `ISSUEPILOT_EXEC_IMAGE` | unset (`run`) / required (`serve`) | Docker image for per-run full-session isolation: every agent tool (bash, read, edit, write, grep) and the repro/suite reruns execute inside a container with the worktree mounted; unset runs everything on the host |
+| `ISSUEPILOT_EXEC_IMAGE` | required (`run` and `serve`) | Docker image for per-run full-session isolation: every agent tool (bash, read, edit, write, grep) and the repro/suite reruns execute inside a container with the worktree mounted. `run` may opt out with `--allow-host-exec` |
+| `ISSUEPILOT_ALLOW_HOST_EXEC` | unset | Set to `1` to allow `run` without a container image; untrusted issue content then runs as the worker user |
 | `ISSUEPILOT_WEBHOOK_SECRET` | unset (required for `serve`) | Shared secret webhook deliveries are HMAC-verified against; the trust anchor of the trigger |
 | `ISSUEPILOT_WEBHOOK_PORT` | `8080` | Port for `issuepilot serve` |
 | `ISSUEPILOT_TRIGGER_LABEL` | `issuepilot` | Issue label that triggers a run in `serve` |
@@ -131,16 +140,18 @@ placeholders stay unset.
 | `ISSUEPILOT_GITHUB_TOKEN` | `GITHUB_TOKEN` | Worker-held GitHub token for comments, push, and PR creation; scrubbed from the agent environment |
 
 CLI flags override the environment: `--model`, `--budget-usd`,
-`--timeout-minutes`, `--no-comment`, and for `serve`: `--port`, `--label`.
+`--timeout-minutes`, `--exec-image`, `--allow-host-exec`, `--no-comment`, and
+for `serve`: `--port`, `--label`.
 
 ### Docker sandbox
 
 Two isolation layers, strongest first (the third item below is the `serve`
 deployment recipe):
 
-1. **Per-run container isolation** — set `ISSUEPILOT_EXEC_IMAGE` (or
-   `--exec-image`) to a Docker image that has a POSIX shell, git, and the
-   repo's runtime dependencies. Every run starts a dedicated container with
+1. **Per-run container isolation** — `ISSUEPILOT_EXEC_IMAGE` (or
+   `--exec-image`) points at a Docker image that has a POSIX shell, git, and the
+   repo's runtime dependencies; it is required for `run` and `serve`. Every run
+   starts a dedicated container with
    the worktree mounted at `/work`; every tool the agent session runs — bash
    via `docker exec`, and read/edit/write/grep through container-backed
    operations (`cat`, stdin-piped writes, in-container `rg`/`grep`) —

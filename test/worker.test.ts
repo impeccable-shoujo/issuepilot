@@ -173,7 +173,7 @@ afterAll(async () => {
 
 /** Config pinned to the test temp dirs; overrides are test-specific settings. */
 function testConfig(overrides: Parameters<typeof resolveConfig>[0] = {}) {
-	return resolveConfig({ repo: "owner/repo", issue: 42, runsDir, workDir, ...overrides });
+	return resolveConfig({ repo: "owner/repo", issue: 42, runsDir, workDir, allowHostExec: true, ...overrides });
 }
 
 // The delivery path requires a token to push; resolveConfig reads it here.

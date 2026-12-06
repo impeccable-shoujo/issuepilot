@@ -34,8 +34,10 @@ export interface RunConfig {
 	cleanupWorktrees: boolean;
 	/** Transport for GitHub git operations: https (token) or ssh (local agent keys). */
 	gitProtocol: "https" | "ssh";
-	/** Docker image for per-run container isolation; unset runs the agent bash on the host. */
+	/** Docker image for per-run container isolation; unset runs the agent tools on the host. */
 	execImage: string | undefined;
+	/** Explicit opt-in to host execution when no container image is configured. */
+	allowHostExec: boolean;
 	/** Post progress comments to the issue. */
 	comment: boolean;
 }
@@ -87,6 +89,7 @@ export function resolveConfig(options: {
 	budgetTokens?: number;
 	timeoutMinutes?: number;
 	execImage?: string;
+	allowHostExec?: boolean;
 	cleanupWorktrees?: boolean;
 	comment?: boolean;
 	/** Override for the run-record directory (tests use a temp dir). */
@@ -94,6 +97,13 @@ export function resolveConfig(options: {
 	/** Override for the worktree root (tests use a temp dir). */
 	workDir?: string;
 }): RunConfig {
+	const execImage = (options.execImage ?? process.env.ISSUEPILOT_EXEC_IMAGE)?.trim() || undefined;
+	const allowHostExec = options.allowHostExec ?? process.env.ISSUEPILOT_ALLOW_HOST_EXEC === "1";
+	if (!execImage && !allowHostExec) {
+		throw new Error(
+			"ISSUEPILOT_EXEC_IMAGE is required for `run`: every agent tool and evidence rerun must execute in a container. Set it, or pass --allow-host-exec to accept host execution with the worker's own file permissions.",
+		);
+	}
 	return {
 		repo: options.repo,
 		issue: options.issue,
@@ -110,7 +120,8 @@ export function resolveConfig(options: {
 		workDir: options.workDir ?? process.env.ISSUEPILOT_WORK_DIR ?? "work",
 		cleanupWorktrees: options.cleanupWorktrees ?? process.env.ISSUEPILOT_CLEANUP_WORKTREES !== "0",
 		gitProtocol: process.env.ISSUEPILOT_GIT_PROTOCOL === "ssh" ? "ssh" : "https",
-		execImage: options.execImage ?? process.env.ISSUEPILOT_EXEC_IMAGE,
+		execImage,
+		allowHostExec,
 		comment: options.comment ?? process.env.ISSUEPILOT_COMMENT !== "0",
 	};
 }

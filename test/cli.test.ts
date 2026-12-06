@@ -46,4 +46,15 @@ describe("cli entry", () => {
 		expect(code).toBe(1);
 		expect(stderr).toContain("unknown flag: --bogus");
 	}, 120_000);
+
+	it("refuses a run without a container image unless host execution is opted in", async () => {
+		const { code, stderr } = await new Promise<{ code: number; stderr: string }>((resolve) => {
+			const env = { ...process.env, ISSUEPILOT_EXEC_IMAGE: "", ISSUEPILOT_ALLOW_HOST_EXEC: "" };
+			const _child = execFile("node", ["src/cli.ts", "run", "owner/repo#42"], { cwd: root, env, windowsHide: true }, (error, _stdout, stderr) => {
+				resolve({ code: error && typeof error.code === "number" ? error.code : error ? 1 : 0, stderr });
+			});
+		});
+		expect(code).toBe(1);
+		expect(stderr).toContain("ISSUEPILOT_EXEC_IMAGE is required");
+	}, 120_000);
 });
