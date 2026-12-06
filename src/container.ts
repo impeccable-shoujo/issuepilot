@@ -81,14 +81,58 @@ export interface RunningContainer {
 
 /** `docker run` arguments that start one long-lived run container. Pure; testable. */
 export function dockerRunArgs(image: string, name: string, worktree: string): string[] {
-	return ["run", "-d", "--rm", "--name", name, "--workdir", WORK_MOUNT, "-v", `${worktree}:${WORK_MOUNT}`, image, "sh", "-c", KEEP_ALIVE];
+	const args = [
+		"run",
+		"-d",
+		"--rm",
+		"--name",
+		name,
+		"--workdir",
+		WORK_MOUNT,
+		// The container executes untrusted repo content: drop capabilities, block
+		// privilege escalation, and bound process/memory use.
+		"--init",
+		"--cap-drop",
+		"ALL",
+		"--security-opt",
+		"no-new-privileges",
+		"--pids-limit",
+		"1024",
+		"--memory",
+		"4g",
+	];
+	// Match the host uid/gid so files written by the agent into the mounted
+	// worktree stay removable by the worker. Windows has no getuid.
+	const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+	const gid = typeof process.getgid === "function" ? process.getgid() : undefined;
+	if (uid !== undefined && gid !== undefined) {
+		// An arbitrary uid often has no writable home in the image; /tmp keeps
+		// npm/git caches working without granting capabilities.
+		args.push("--user", `${uid}:${gid}`, "-e", "HOME=/tmp");
+	}
+	args.push("-v", `${worktree}:${WORK_MOUNT}`, image, "sh", "-c", KEEP_ALIVE);
+	return args;
+}
+
+/**
+ * Environment variables safe to hand to an untrusted container command: only
+ * the PI_* session metadata. Host PATH/HOME and everything else would shadow
+ * the image's own values (and break a Linux container on a Windows host).
+ */
+function containerEnv(env: NodeJS.ProcessEnv | undefined): Record<string, string> {
+	const safe = agentSafeEnv(env ?? {});
+	const allowed: Record<string, string> = {};
+	for (const [key, value] of Object.entries(safe)) {
+		if (value !== "" && key.startsWith("PI_")) allowed[key] = value;
+	}
+	return allowed;
 }
 
 /** `docker exec` arguments for one command: fresh shell at the mount, env inline. Pure; testable. */
 export function dockerExecArgs(containerId: string, command: string, env: NodeJS.ProcessEnv | undefined): string[] {
 	const args = ["exec", "--workdir", WORK_MOUNT];
-	for (const [key, value] of Object.entries(agentSafeEnv(env ?? {}))) {
-		if (value !== "") args.push("-e", `${key}=${value}`);
+	for (const [key, value] of Object.entries(containerEnv(env))) {
+		args.push("-e", `${key}=${value}`);
 	}
 	return [...args, containerId, "sh", "-c", command];
 }
@@ -107,8 +151,8 @@ export function dockerArgvExecArgs(
 	cwd = WORK_MOUNT,
 ): string[] {
 	const args = ["exec", ...(interactive ? ["-i"] : []), "--workdir", cwd];
-	for (const [key, value] of Object.entries(agentSafeEnv(env ?? {}))) {
-		if (value !== "") args.push("-e", `${key}=${value}`);
+	for (const [key, value] of Object.entries(containerEnv(env))) {
+		args.push("-e", `${key}=${value}`);
 	}
 	return [...args, containerId, ...command];
 }

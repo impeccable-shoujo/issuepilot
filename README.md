@@ -190,6 +190,18 @@ Image requirements: POSIX shell, git, and the repo's runtime dependencies.
 `rg` (ripgrep) is recommended for the grep tool — without it the container
 falls back to plain `grep -rn`, which ignores `.gitignore`.
 
+Per-run containers drop all capabilities, set `no-new-privileges`, and bound
+process count and memory; on Linux they run as the worker's uid/gid so files in
+the mounted worktree stay removable. Only `PI_*` session variables are passed
+into `docker exec` — the image's own `PATH`/`HOME` are used, so a Windows host
+driving a Linux container does not leak a Windows PATH.
+
+The bot image runs as `pilot`. On Linux `/var/run/docker.sock` is
+`root:docker` mode `0660`, so mounting it as-is is not enough: add
+`--group-add "$(getent group docker | cut -d: -f3)"` to the `docker run` calls
+below, or (stronger) front the socket with a proxy. Mounting the socket grants
+the bot root-equivalent control of the host Docker daemon.
+
 3. **Deploying `serve`** — the same image runs the webhook service as a
    long-lived container:
 

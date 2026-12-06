@@ -20,6 +20,10 @@ describe("docker argument builders", () => {
 		expect(args.slice(0, 6)).toEqual(["run", "-d", "--rm", "--name", "issuepilot-run-1", "--workdir"]);
 		expect(args).toContain("-v");
 		expect(args).toContain("D:\\proj\\work\\run-1:/work");
+		expect(args).toContain("--cap-drop");
+		expect(args).toContain("no-new-privileges");
+		expect(args).toContain("--pids-limit");
+		expect(args).toContain("--memory");
 		expect(args.at(-4)).toBe("node:24-slim");
 		expect(args.at(-3)).toBe("sh");
 		expect(args.at(-1)).toContain("sleep");
@@ -29,8 +33,9 @@ describe("docker argument builders", () => {
 		const args = dockerExecArgs("cid123", "npm test", { PI_SESSION: "abc", EMPTY: "", UNDEF: undefined, PATH: "C:\\x" });
 		expect(args.slice(0, 3)).toEqual(["exec", "--workdir", "/work"]);
 		expect(args).toContain("PI_SESSION=abc");
-		expect(args).toContain("PATH=C:\\x");
-		expect(args.filter((arg) => arg === "-e").length).toBe(2);
+		// Host PATH/HOME are not forwarded: they would shadow the image's values.
+		expect(args).not.toContain("PATH=C:\\x");
+		expect(args.filter((arg) => arg === "-e").length).toBe(1);
 		const id = args.indexOf("cid123");
 		expect(id).toBeGreaterThan(0);
 		expect(args.slice(id + 1)).toEqual(["sh", "-c", "npm test"]);
@@ -43,8 +48,9 @@ describe("docker argument builders", () => {
 			GITHUB_TOKEN: "worker-token",
 			ISSUEPILOT_API_KEY: "model-key",
 		});
-		expect(args).toContain("PATH=/usr/bin");
-		expect(args.filter((arg) => arg === "-e")).toHaveLength(1);
+		// Only PI_* keys are forwarded, and secrets are filtered before that.
+		expect(args.filter((arg) => arg === "-e")).toHaveLength(0);
+		expect(args.join(" ")).not.toContain("PATH=/usr/bin");
 		expect(args.join(" ")).not.toContain("hook-secret");
 		expect(args.join(" ")).not.toContain("worker-token");
 		expect(args.join(" ")).not.toContain("model-key");
@@ -52,7 +58,7 @@ describe("docker argument builders", () => {
 
 	it("does not put worker secrets into raw argv exec", () => {
 		const args = dockerArgvExecArgs("cid123", ["sh", "-c", "env"], { ISSUEPILOT_WEBHOOK_SECRET: "hook-secret", HOME: "/root" });
-		expect(args).toContain("HOME=/root");
+		expect(args).not.toContain("HOME=/root");
 		expect(args).not.toContain("ISSUEPILOT_WEBHOOK_SECRET=hook-secret");
 	});
 
