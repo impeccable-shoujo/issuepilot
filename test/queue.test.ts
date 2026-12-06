@@ -65,4 +65,16 @@ describe("task queue", () => {
 		await queue.idle();
 		expect(queue.active()).toEqual([]);
 	});
+
+	it("rejects a new key when the pending backlog is at its cap", async () => {
+		const release = deferred();
+		const queue = new TaskQueue(undefined, 1);
+		expect(queue.enqueue("a", () => release.promise)).toBe("queued");
+		expect(queue.enqueue("b", async () => undefined)).toBe("queued");
+		expect(queue.enqueue("c", async () => undefined)).toBe("full");
+		release.resolve();
+		await queue.idle();
+		expect(queue.enqueue("c", async () => undefined)).toBe("queued");
+		await queue.idle();
+	});
 });

@@ -24,6 +24,13 @@ describe("webhook signature verification", () => {
 		expect(verifySignature(body, signed(body), SECRET)).toBe(true);
 	});
 
+	it("verifies the raw bytes, not a decoded string", () => {
+		const payload = Buffer.from('{"name":"caf\u00e9"}', "utf8");
+		const signature = `sha256=${createHmac("sha256", SECRET).update(payload).digest("hex")}`;
+		expect(verifySignature(payload, signature, SECRET)).toBe(true);
+		expect(verifySignature(Buffer.from(payload).fill(0, 0, 1), signature, SECRET)).toBe(false);
+	});
+
 	it("rejects a signature computed over a different payload", () => {
 		expect(verifySignature(issuePayload(), signed(issuePayload({ action: "closed" })), SECRET)).toBe(false);
 	});

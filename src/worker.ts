@@ -226,8 +226,15 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		record.costUsd = created?.rates ? estimateCostUsd(totals, created.rates) : totals.costUsd;
 		record.tokens = { input: totals.input, output: totals.output, cacheRead: totals.cacheRead, cacheWrite: totals.cacheWrite };
 		record.blockedCommands = gateState.blocked;
-		await writeRunRecord(config.runsDir, record);
-		return { record, recordPath: `${config.runsDir}/${record.id}.json`, prUrl: record.prUrl };
+		// A full disk or a broken runs dir must not erase the failure comment and
+		// the verdict: log it and return the in-memory record.
+		let recordPath: string | undefined;
+		try {
+			recordPath = await writeRunRecord(config.runsDir, record);
+		} catch (error) {
+			console.error(`[issuepilot] failed to write run record: ${error instanceof Error ? error.message : error}`);
+		}
+		return { record, recordPath, prUrl: record.prUrl };
 	};
 
 	/** Stop before delivery when the global deadline has passed. */

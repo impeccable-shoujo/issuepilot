@@ -87,6 +87,28 @@ describe("summarizeRuns", () => {
 		expect(report.totalCostUsd).toBeCloseTo(0.4);
 		expect(report.avgCostUsd).toBeCloseTo(0.1);
 	});
+
+	it("sums token totals for analyzed runs, including unpriced models", () => {
+		const report = summarizeRuns([
+			record({
+				id: "a",
+				status: "pr_opened",
+				failureCategory: undefined,
+				costUsd: 0,
+				tokens: { input: 100, output: 20, cacheRead: 300, cacheWrite: 5 },
+			}),
+			record({
+				id: "b",
+				failureCategory: "cannot_reproduce",
+				costUsd: 0,
+				tokens: { input: 50, output: 10, cacheRead: 150, cacheWrite: 0 },
+			}),
+		]);
+		expect(report.tokens).toEqual({ input: 150, output: 30, cacheRead: 450, cacheWrite: 5 });
+		const text = renderReport(report);
+		expect(text).toContain("Tokens: 635 total");
+		expect(text).toContain("unpriced models contribute 0");
+	});
 });
 
 describe("eval filters", () => {

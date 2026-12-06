@@ -73,19 +73,20 @@ export class UsageTracker {
 	private nextIndex = 0;
 	private totals: UsageTotals = { costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
-	/** Messages folded in so far; grows by at most one per message, ever. */
+	/** Index of the next message to fold into the totals. */
 	get processedCount(): number {
 		return this.nextIndex;
 	}
 
 	/** Fold in only the new messages and return the cumulative totals. */
 	update(messages: readonly UsageMessage[]): UsageTotals {
-		// A shorter array means the session was rebuilt (compaction): restart
-		// from zero. Re-folding may double-count, which errs the budget gate
-		// toward aborting — the safe direction.
+		// A shorter array means the session was rebuilt (compaction): messages
+		// that were already counted are gone. Keep the cumulative totals and
+		// skip the rebuilt prefix instead of resetting — resetting would forget
+		// spend and relax the budget gate. The prefix is skipped because it may
+		// contain messages already counted before the rebuild.
 		if (messages.length < this.nextIndex) {
-			this.nextIndex = 0;
-			this.totals = { costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+			this.nextIndex = messages.length;
 		}
 		while (this.nextIndex < messages.length) {
 			const message = messages[this.nextIndex];

@@ -75,7 +75,9 @@ export function createServeServer(serve: ServeConfig, deps: Partial<ServeDeps> =
 
 	async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
 		if (request.method === "GET" && request.url === "/healthz") {
-			respond(response, 200, { status: "ok", active: queue.active() });
+			// Count only: delivery keys (owner/repo#issue) stay out of an
+			// unauthenticated endpoint.
+			respond(response, 200, { status: "ok", active: queue.active().length });
 			return;
 		}
 		if (request.method !== "POST" || request.url !== "/webhook") {
@@ -88,7 +90,7 @@ export function createServeServer(serve: ServeConfig, deps: Partial<ServeDeps> =
 			return;
 		}
 		const raw = body.toString("utf8");
-		if (!verifySignature(raw, headerValue(request.headers["x-hub-signature-256"]), serve.secret)) {
+		if (!verifySignature(body, headerValue(request.headers["x-hub-signature-256"]), serve.secret)) {
 			log("rejected webhook delivery: invalid signature");
 			respond(response, 401, { error: "invalid signature" });
 			return;
@@ -124,6 +126,11 @@ export function createServeServer(serve: ServeConfig, deps: Partial<ServeDeps> =
 		if (enqueued === "duplicate") {
 			log(`duplicate trigger for ${key} ignored (already queued or running)`);
 			respond(response, 200, { status: "duplicate", key });
+			return;
+		}
+		if (enqueued === "full") {
+			log(`queue full; rejected ${key}`);
+			respond(response, 503, { status: "queue_full" });
 			return;
 		}
 		respond(response, 202, { status: "queued", key });

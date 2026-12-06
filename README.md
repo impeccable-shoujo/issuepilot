@@ -54,6 +54,8 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
 - **Keeps diffs reviewable.** Before any push the worker caps the change
   surface at 150 lines and 5 files; anything bigger is rejected as
   `diff_too_large` and handed back to a human with the worktree preserved.
+  The `.issuepilot/` repro evidence is excluded from the caps (a diff that only
+  adds the repro script is rejected).
 - **Claiming is visible.** On start the bot assigns the issue to itself and
   posts the six-phase fix plan, so every run is observable from the issue.
 
@@ -222,8 +224,11 @@ Point the repository webhook at `http://<host>:8080/webhook` (content type
 `application/json`, the same `ISSUEPILOT_WEBHOOK_SECRET`). In production,
 terminate TLS in front of the service: the signature proves who sent the
 payload, not that it was private in transit. `GET /healthz` serves liveness
-checks; `docker logs issuepilot-serve` shows per-delivery decisions
-(triggered / ignored / rejected) and run progress.
+checks and reports `{ status, active }` — a count only. The queue is in-process:
+depth is capped at 100 (a full queue answers 503), and a restart drops queued
+deliveries, so re-label or re-deliver an issue to retrigger it. `docker logs
+issuepilot-serve` shows per-delivery decisions (triggered / ignored / rejected)
+and run progress.
 
 ## Run records
 
@@ -250,7 +255,10 @@ missing failure category. Records written before run records carried a
 `schemaVersion` are reclassified from canonical outcome prefixes on read
 (e.g. `Worker error:` → `infra_error`, `Budget exceeded` → `budget`), so old
 infrastructure failures no longer inflate the `other` share. `--since` keeps
-runs started on or after the given local date.
+runs started on or after the given local date. The report also prints token
+totals (input/output/cache read/write) and the cache-read share; spend is
+worker-computed, so unpriced models contribute `$0` — compare tokens when
+pricing is missing.
 
 ## Architecture
 

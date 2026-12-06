@@ -7,13 +7,26 @@
 export const DIFF_MAX_FILES = 5;
 export const DIFF_MAX_LINES = 150;
 
+/** The bot's own evidence directory; it is not part of the review surface. */
+export const DIFF_EXCLUDED_PREFIX = ".issuepilot/";
+
 export type DiffVerdict = { ok: true } | { ok: false; reason: string };
+
+function pathOf(line: string): string {
+	return line.slice(0, line.indexOf(" | ")).trim();
+}
 
 /** Check a `git diff --stat` summary against the change-surface caps. */
 export function checkDiffSurface(stat: string): DiffVerdict {
 	// File lines look like " src/x.ts | 12 +++---"; the summary line
 	// ("N files changed, ...") has no pipe and is excluded by this filter.
-	const fileLines = stat.split("\n").filter((line) => line.includes(" | "));
+	const allFileLines = stat.split("\n").filter((line) => line.includes(" | "));
+	// The repro script is evidence, not production change: it must not consume
+	// the review budget (a large repro would otherwise reject a tiny fix).
+	const fileLines = allFileLines.filter((line) => !pathOf(line).startsWith(DIFF_EXCLUDED_PREFIX));
+	if (fileLines.length === 0) {
+		return { ok: false, reason: `no source changes outside ${DIFF_EXCLUDED_PREFIX} (the repro script alone is not a fix)` };
+	}
 	let lines = 0;
 	for (const line of fileLines) {
 		const match = /\|\s+(\d+)/.exec(line);

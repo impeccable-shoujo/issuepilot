@@ -47,7 +47,36 @@ describe("GitHubClient", () => {
 		const client = new GitHubClient("owner/repo", exec);
 		const url = await client.openDraftPr({ branch: "fix", base: "main", title: "t", body: "b" });
 		expect(url).toBe("https://github.com/owner/repo/pull/7");
-		expect(calls[0]?.stdin).toBe("b");
+		const createCall = calls.find((call) => call.args.includes("create"));
+		expect(createCall?.stdin).toBe("b");
+	});
+
+	it("returns an existing OPEN PR without creating a second one", async () => {
+		const { exec, calls } = execWith({
+			"--repo owner/repo pr view fix --json state,url": JSON.stringify({
+				state: "OPEN",
+				url: "https://github.com/owner/repo/pull/3",
+			}),
+		});
+		const client = new GitHubClient("owner/repo", exec);
+		const url = await client.openDraftPr({ branch: "fix", base: "main", title: "t", body: "b" });
+		expect(url).toBe("https://github.com/owner/repo/pull/3");
+		expect(calls.some((call) => call.args.includes("create"))).toBe(false);
+	});
+
+	it("creates a new PR when the branch's previous PR is closed", async () => {
+		const { exec, calls } = execWith({
+			"--repo owner/repo pr view fix --json state,url": JSON.stringify({
+				state: "CLOSED",
+				url: "https://github.com/owner/repo/pull/3",
+			}),
+			"pr create --repo owner/repo --draft --head fix --base main --title t --body-file -":
+				"https://github.com/owner/repo/pull/4\n",
+		});
+		const client = new GitHubClient("owner/repo", exec);
+		const url = await client.openDraftPr({ branch: "fix", base: "main", title: "t", body: "b" });
+		expect(url).toBe("https://github.com/owner/repo/pull/4");
+		expect(calls.filter((call) => call.args.includes("create"))).toHaveLength(1);
 	});
 
 	it("fails when gh returns no PR URL", async () => {

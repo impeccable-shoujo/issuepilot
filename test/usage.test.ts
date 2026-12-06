@@ -39,13 +39,22 @@ describe("usage accounting", () => {
 		expect(second).toEqual(first);
 	});
 
-	it("restarts from zero when the session is rebuilt shorter (compaction)", () => {
+	it("keeps cumulative totals when compaction shrinks the message array", () => {
 		const tracker = new UsageTracker();
-		tracker.update([assistantMessage({ input: 100, output: 20 }), assistantMessage({ input: 100, output: 20 })]);
-		const totals = tracker.update([assistantMessage({ input: 50, output: 10 })]);
+		const before = tracker.update([assistantMessage({ input: 100, output: 20 }), assistantMessage({ input: 100, output: 20 })]);
+		expect(before.input).toBe(200);
+
+		// Compaction replaced the history with a shorter array: the spend already
+		// observed must not be forgotten, or the budget gate would relax.
+		const afterShrink = tracker.update([assistantMessage({ input: 50, output: 10 })]);
 		expect(tracker.processedCount).toBe(1);
-		expect(totals.input).toBe(50);
-		expect(totals.output).toBe(10);
+		expect(afterShrink.input).toBe(200);
+		expect(afterShrink.output).toBe(40);
+
+		// Messages appended after the rebuilt prefix are still counted.
+		const afterAppend = tracker.update([assistantMessage({ input: 50, output: 10 }), assistantMessage({ input: 30, output: 5 })]);
+		expect(afterAppend.input).toBe(230);
+		expect(afterAppend.output).toBe(45);
 	});
 
 	it("estimates cost from rates in USD per million tokens", () => {

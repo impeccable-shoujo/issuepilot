@@ -29,4 +29,15 @@ describe("diff guard", () => {
 		expect(verdict.ok).toBe(false);
 		if (!verdict.ok) expect(verdict.reason).toContain("changed lines");
 	});
+
+	it("excludes the repro evidence directory from the caps", () => {
+		const verdict = checkDiffSurface(stat([["src/x.ts", 150], [".issuepilot/repro.cjs", 80]]));
+		expect(verdict).toEqual({ ok: true });
+	});
+
+	it("rejects a diff that only adds the repro script", () => {
+		const verdict = checkDiffSurface(stat([[".issuepilot/repro.cjs", 10]]));
+		expect(verdict).toMatchObject({ ok: false });
+		if (!verdict.ok) expect(verdict.reason).toContain("repro script alone");
+	});
 });

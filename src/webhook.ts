@@ -11,10 +11,12 @@ import { createHmac, timingSafeEqual } from "node:crypto";
  * webhook secret (the trust anchor: only deliveries signed with it are
  * accepted). Constant-time comparison; any malformed header is rejected.
  */
-export function verifySignature(payload: string, signature: string | undefined, secret: string): boolean {
+export function verifySignature(payload: string | Buffer, signature: string | undefined, secret: string): boolean {
 	if (!signature?.startsWith("sha256=")) return false;
 	const received = signature.slice("sha256=".length);
-	const expected = createHmac("sha256", secret).update(payload, "utf8").digest("hex");
+	// HMAC the raw bytes exactly as received: decoding to a string first can
+	// change the bytes for malformed or non-UTF-8 payloads.
+	const expected = createHmac("sha256", secret).update(payload).digest("hex");
 	if (received.length !== expected.length) return false;
 	return timingSafeEqual(Buffer.from(received), Buffer.from(expected));
 }

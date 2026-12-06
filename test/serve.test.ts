@@ -130,7 +130,7 @@ describe("webhook server", () => {
 		handle.server.close();
 	});
 
-	it("reports active keys on /healthz", async () => {
+	it("reports the active run count on /healthz", async () => {
 		const started = deferred();
 		const finished = deferred();
 		const handle = createServeServer(SERVE, {
@@ -146,7 +146,7 @@ describe("webhook server", () => {
 		await started.promise;
 		const health = await fetch(`http://127.0.0.1:${port}/healthz`);
 		expect(health.status).toBe(200);
-		expect((await health.json()) as unknown).toEqual({ status: "ok", active: ["owner/repo#42"] });
+		expect((await health.json()) as unknown).toEqual({ status: "ok", active: 1 });
 		finished.resolve();
 		await handle.queue.idle();
 		handle.server.close();
@@ -247,6 +247,19 @@ describe("webhook server", () => {
 			status: 200,
 			json: { status: "ignored", reason: "repository owner/repo is not allowed" },
 		});
+		handle.server.close();
+	});
+
+	it("healthz reports a count, not repository or issue keys", async () => {
+		const handle = createServeServer(SERVE, {
+			runIssue: async () => {
+				throw new Error("must not run");
+			},
+			log: () => undefined,
+		});
+		const port = await listen(handle);
+		const response = await fetch(`http://127.0.0.1:${port}/healthz`);
+		expect(await response.json()).toEqual({ status: "ok", active: 0 });
 		handle.server.close();
 	});
 

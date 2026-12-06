@@ -92,10 +92,24 @@ export class GitHubClient {
 		await this.exec(this.args("issue", "edit", String(number), "--add-assignee", login));
 	}
 
-	/** Open a draft PR from `branch` into `base`. Returns the PR URL. When a
-	 * PR already exists for the branch (reruns force-update the same branch),
-	 * the existing PR is the deliverable and its URL is returned. */
+	/** Open PR for a branch, if one exists. Closed/merged PRs are not reused. */
+	private async openPrForBranch(branch: string): Promise<string | undefined> {
+		try {
+			const output = await this.exec(this.args("pr", "view", branch, "--json", "state,url"));
+			const parsed = JSON.parse(output) as { state?: string; url?: string };
+			return parsed.state === "OPEN" && parsed.url ? parsed.url : undefined;
+		} catch {
+			// No PR, or gh cannot resolve the branch; fall through to create.
+			return undefined;
+		}
+	}
+
+	/** Open a draft PR from `branch` into `base`. Returns the PR URL. When an
+	 * open PR already exists for the branch (reruns force-update the same
+	 * branch), the existing PR is the deliverable and its URL is returned. */
 	async openDraftPr(options: { branch: string; base: string; title: string; body: string }): Promise<string> {
+		const existing = await this.openPrForBranch(options.branch);
+		if (existing) return existing;
 		try {
 			const output = await this.exec(
 				[
@@ -121,7 +135,14 @@ export class GitHubClient {
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			const existing = /already exists[\s\S]*?(https:\/\/\S+\/pull\/\d+)/.exec(message)?.[1];
-			if (!existing) throw error;
+			if (!existing) {
+				if (/no commits between/i.test(message)) {
+					throw new Error(
+						`cannot open a PR for ${options.branch}: its previous PR was likely merged and the branch has no new commits against ${options.base}`,
+					);
+				}
+				throw error;
+			}
 			return existing;
 		}
 	}

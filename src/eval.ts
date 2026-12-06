@@ -32,6 +32,8 @@ export interface EvalReport {
 	totalCostUsd: number;
 	/** totalCostUsd / analyzed; 0 when nothing was analyzed. */
 	avgCostUsd: number;
+	/** Token totals across analyzed runs; unpriced models still report tokens. */
+	tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };
 	/** Per-model breakdown, sorted by run count descending. */
 	models: ModelStats[];
 }
@@ -75,6 +77,15 @@ export function summarizeRuns(records: RunRecord[]): EvalReport {
 	}
 
 	const totalCostUsd = analyzedRecords.reduce((sum, record) => sum + record.costUsd, 0);
+	const tokens = analyzedRecords.reduce(
+		(sum, record) => ({
+			input: sum.input + (record.tokens?.input ?? 0),
+			output: sum.output + (record.tokens?.output ?? 0),
+			cacheRead: sum.cacheRead + (record.tokens?.cacheRead ?? 0),
+			cacheWrite: sum.cacheWrite + (record.tokens?.cacheWrite ?? 0),
+		}),
+		{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	);
 	const byModel = new Map<string, { runs: number; opened: number }>();
 	for (const record of analyzedRecords) {
 		const model = record.model ?? "(settings default)";
@@ -94,6 +105,7 @@ export function summarizeRuns(records: RunRecord[]): EvalReport {
 		otherShare: analyzed > 0 ? (failureMix.other ?? 0) / analyzed : 0,
 		totalCostUsd,
 		avgCostUsd: analyzed > 0 ? totalCostUsd / analyzed : 0,
+		tokens,
 		models: [...byModel.entries()]
 			.map(([model, stats]) => ({ model, runs: stats.runs, opened: stats.opened, openRate: stats.opened / stats.runs }))
 			.sort((a, b) => b.runs - a.runs),
@@ -118,7 +130,15 @@ export function renderReport(report: EvalReport): string {
 			lines.push(`  ${category.padEnd(26)} ${count}`);
 		}
 	}
-	lines.push(`Spend: $${report.totalCostUsd.toFixed(4)} total, $${report.avgCostUsd.toFixed(4)} avg per analyzed run`);
+	lines.push(`Spend: $${report.totalCostUsd.toFixed(4)} total, $${report.avgCostUsd.toFixed(4)} avg per analyzed run (worker-computed; unpriced models contribute 0)`);
+	const tokenTotal =
+		report.tokens.input + report.tokens.output + report.tokens.cacheRead + report.tokens.cacheWrite;
+	lines.push(
+		`Tokens: ${tokenTotal} total (input ${report.tokens.input}, output ${report.tokens.output}, cache read ${report.tokens.cacheRead}, cache write ${report.tokens.cacheWrite})`,
+	);
+	if (tokenTotal > 0) {
+		lines.push(`Cache reads: ${percent(report.tokens.cacheRead / tokenTotal)} of billed/processed tokens`);
+	}
 	if (report.models.length > 0) {
 		lines.push("By model:");
 		for (const stats of report.models) {

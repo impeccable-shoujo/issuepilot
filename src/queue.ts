@@ -4,7 +4,10 @@
  * Pure task-orchestration logic — no I/O — so tests can drive it directly.
  */
 
-export type EnqueueResult = "queued" | "duplicate";
+export type EnqueueResult = "queued" | "duplicate" | "full";
+
+/** Maximum number of tasks waiting behind the running one. */
+export const DEFAULT_MAX_PENDING = 100;
 
 export class TaskQueue {
 	private readonly pending: Array<{ key: string; task: () => Promise<void> }> = [];
@@ -13,19 +16,25 @@ export class TaskQueue {
 	private draining = false;
 	private waiters: Array<() => void> = [];
 	private readonly onError: (key: string, error: unknown) => void;
+	private readonly maxPending: number;
 
-	/** @param onError called when a task throws; the queue keeps draining. */
-	constructor(onError: (key: string, error: unknown) => void = () => undefined) {
+	/**
+	 * @param onError called when a task throws; the queue keeps draining.
+	 * @param maxPending cap on queued (not running) tasks; beyond it enqueue returns "full".
+	 */
+	constructor(onError: (key: string, error: unknown) => void = () => undefined, maxPending = DEFAULT_MAX_PENDING) {
 		this.onError = onError;
+		this.maxPending = maxPending;
 	}
 
 	/**
 	 * Enqueue a task under `key`. Returns "duplicate" when a task with the same
-	 * key is already queued or running (reruns are legitimate, concurrent
-	 * duplicates are not).
+	 * key is already queued or running, and "full" when the pending backlog is
+	 * at its cap.
 	 */
 	enqueue(key: string, task: () => Promise<void>): EnqueueResult {
 		if (this.activeKeys.has(key)) return "duplicate";
+		if (this.pending.length >= this.maxPending) return "full";
 		this.activeKeys.add(key);
 		this.pending.push({ key, task });
 		void this.drain();
