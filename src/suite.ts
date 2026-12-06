@@ -23,10 +23,10 @@ export type SuiteVerification =
 const NOT_RUNNABLE_PATTERNS: readonly RegExp[] = [
 	/command not found/i,
 	/is not recognized as an internal or external command/i,
-	/no such file or directory/i,
-	/\bENOENT\b/i,
-	/cannot find module/i,
+	/executable file not found/i,
 	/missing script/i,
+	/\bspawn\b[^\n]*\bENOENT\b/i,
+	/npm ERR! code ENOENT/i,
 ];
 
 /** True when the command could not run at all (missing binary/dependency), not when tests failed. */
