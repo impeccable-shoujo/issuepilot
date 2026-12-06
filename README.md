@@ -35,6 +35,10 @@ GitHub Issue ──> [worker: clone -> AgentSession] ──> [delivery: branch -
   `run` has one explicit opt-out, `--allow-host-exec`, which accepts running
   untrusted issue content with the worker's own file permissions; running the
   whole bot in Docker adds a second layer (see below).
+- **The agent worktree is untrusted.** After the session only file content is
+  copied into a fresh clone at the base commit; the commit, evidence reruns, and
+  the push happen there. Hooks, config rewrites, and index state written by the
+  agent or its repro script never reach the host git commands.
 - **Budgeted.** Each run has a spend cap and a wall-clock cap. Spend is computed
   by the worker from token usage and catalog rates; models without pricing fall
   back to a raw token cap. When either cap is hit the session is aborted and

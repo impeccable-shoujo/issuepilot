@@ -1,10 +1,23 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
-import { captureBase, cloneConfig, collectChanges, commitFix, createFixBranch, defaultBranch, httpsPushConfig, pushBranch } from "../src/git.ts";
+import {
+	applyAgentChanges,
+	captureBase,
+	cloneConfig,
+	collectChanges,
+	commitFix,
+	createFixBranch,
+	defaultBranch,
+	headCommit,
+	httpsPushConfig,
+	pushBranch,
+	sanitizeGitConfig,
+} from "../src/git.ts";
 
 const exec = promisify(execFile);
 
@@ -106,6 +119,9 @@ describe("git plumbing", () => {
 
 		const sha = await commitFix(cloneDir, 42, "guard empty input", base);
 		expect(sha).toMatch(/^[0-9a-f]{7,}$/);
+		// The worker compares this value with a later `rev-parse HEAD`, so it
+		// must be the full object name.
+		expect(sha).toBe(await headCommit(cloneDir));
 		const log = await git(cloneDir, "log", "-1", "--pretty=%B");
 		expect(log).toContain("fix: guard empty input");
 		expect(log).toContain("#42");
@@ -141,13 +157,13 @@ describe("git plumbing", () => {
 		await exec("node", ["-e", "require('fs').writeFileSync('own.txt', 'one\\n')"], { cwd: cloneDir });
 		await git(cloneDir, "add", "--all");
 		await git(cloneDir, "commit", "-m", "one");
-		await pushBranch(cloneDir, "issuepilot/issue-7", "token", "https");
+		await pushBranch(cloneDir, "issuepilot/issue-7", "token", "https", originDir);
 		const remoteOne = (await git(originDir, "rev-parse", "issuepilot/issue-7")).trim();
 
 		await exec("node", ["-e", "require('fs').writeFileSync('own.txt', 'two\\n')"], { cwd: cloneDir });
 		await git(cloneDir, "add", "--all");
 		await git(cloneDir, "commit", "-m", "two");
-		await pushBranch(cloneDir, "issuepilot/issue-7", "token", "https");
+		await pushBranch(cloneDir, "issuepilot/issue-7", "token", "https", originDir);
 		const remoteTwo = (await git(originDir, "rev-parse", "issuepilot/issue-7")).trim();
 		const localHead = (await git(cloneDir, "rev-parse", "HEAD")).trim();
 
@@ -160,10 +176,105 @@ describe("git plumbing", () => {
 		await exec("node", ["-e", "require('fs').writeFileSync('other.txt', 'one\\n')"], { cwd: cloneDir });
 		await git(cloneDir, "add", "--all");
 		await git(cloneDir, "commit", "-m", "other one");
-		await pushBranch(cloneDir, "someone-elses-branch", "token", "https");
+		await pushBranch(cloneDir, "someone-elses-branch", "token", "https", originDir);
 		await exec("node", ["-e", "require('fs').writeFileSync('other.txt', 'two\\n')"], { cwd: cloneDir });
 		await git(cloneDir, "add", "--all");
 		await git(cloneDir, "commit", "--amend", "--message", "other rewritten");
-		await expect(pushBranch(cloneDir, "someone-elses-branch", "token", "https")).rejects.toThrow(/failed to push some refs/);
+		await expect(pushBranch(cloneDir, "someone-elses-branch", "token", "https", originDir)).rejects.toThrow(/failed to push some refs/);
+	});
+});
+
+async function initRepo(dir: string): Promise<void> {
+	await git(dir, "init", "--initial-branch=main");
+	await git(dir, "config", "user.email", "test@example.com");
+	await git(dir, "config", "user.name", "Test");
+}
+
+describe("untrusted git metadata", () => {
+	it("strips agent-controlled config keys before host git operations", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "issuepilot-config-"));
+		try {
+			await initRepo(dir);
+			await writeFile(join(dir, "a.txt"), "x\n");
+			await git(dir, "add", "--all");
+			await git(dir, "commit", "-m", "base");
+			await git(dir, "config", "--local", "filter.evil.clean", "sh -c 'touch pwned'");
+			await git(dir, "config", "--local", "credential.helper", "!touch pwned");
+			await git(dir, "config", "--local", "remote.origin.url", "https://evil.example/repo.git");
+
+			await sanitizeGitConfig(dir);
+
+			const names = await git(dir, "config", "--local", "--name-only", "--list");
+			expect(names).not.toContain("filter.evil.clean");
+			expect(names).not.toContain("credential.helper");
+			expect(names).not.toContain("remote.origin.url");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("never executes a hook written into the worktree", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "issuepilot-hook-"));
+		try {
+			await initRepo(dir);
+			await writeFile(join(dir, "a.txt"), "base\n");
+			await git(dir, "add", "--all");
+			await git(dir, "commit", "-m", "base");
+			const base = await captureBase(dir);
+			await createFixBranch(dir, "issuepilot/issue-1");
+
+			const marker = join(dir, "hook-ran.txt");
+			await mkdir(join(dir, ".git", "hooks"), { recursive: true });
+			const hook = join(dir, ".git", "hooks", "pre-commit");
+			await writeFile(hook, `#!/bin/sh\ntouch "${marker.replace(/\\/g, "/")}"\n`);
+			await chmod(hook, 0o755);
+
+			await writeFile(join(dir, "a.txt"), "fixed\n");
+			await collectChanges(dir, base);
+			await commitFix(dir, 1, "guard empty input", base);
+
+			expect(existsSync(marker)).toBe(false);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("trusted clone seeding", () => {
+	it("copies committed, uncommitted, added, and deleted files into a base checkout", async () => {
+		const source = await mkdtemp(join(tmpdir(), "issuepilot-source-"));
+		const parent = await mkdtemp(join(tmpdir(), "issuepilot-target-"));
+		const target = join(parent, "clone");
+		try {
+			await initRepo(source);
+			await writeFile(join(source, "committed.txt"), "base\n");
+			await writeFile(join(source, "dirty.txt"), "base\n");
+			await writeFile(join(source, "deleted.txt"), "base\n");
+			await git(source, "add", "--all");
+			await git(source, "commit", "-m", "base");
+			const base = await captureBase(source);
+			await createFixBranch(source, "issuepilot/issue-1");
+
+			// One committed fix, one uncommitted edit, one new file, one deletion.
+			await writeFile(join(source, "committed.txt"), "committed fix\n");
+			await git(source, "add", "--all");
+			await git(source, "commit", "-m", "fix");
+			await writeFile(join(source, "dirty.txt"), "uncommitted fix\n");
+			await writeFile(join(source, "untracked.txt"), "new file\n");
+			await rm(join(source, "deleted.txt"));
+
+			await exec("git", ["clone", source, target]);
+			await git(target, "checkout", base);
+
+			await applyAgentChanges({ sourceWorktree: source, targetWorktree: target, base });
+
+			expect(await readFile(join(target, "committed.txt"), "utf8")).toBe("committed fix\n");
+			expect(await readFile(join(target, "dirty.txt"), "utf8")).toBe("uncommitted fix\n");
+			expect(await readFile(join(target, "untracked.txt"), "utf8")).toBe("new file\n");
+			expect(existsSync(join(target, "deleted.txt"))).toBe(false);
+		} finally {
+			await rm(source, { recursive: true, force: true });
+			await rm(parent, { recursive: true, force: true });
+		}
 	});
 });

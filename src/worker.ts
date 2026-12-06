@@ -12,12 +12,16 @@ import type { RunConfig } from "./config.ts";
 import { type RunningContainer, startContainer } from "./container.ts";
 import { checkDiffSurface } from "./diffguard.ts";
 import {
+	applyAgentChanges,
 	captureBase,
 	cloneRepo,
 	collectChanges,
 	commitFix,
 	createFixBranch,
+	createTrustedWorktree,
 	defaultBranch,
+	githubRemoteUrl,
+	headCommit,
 	pushBranch,
 } from "./git.ts";
 import { GitHubClient, ghExec, prBody, renderComments } from "./github/api.ts";
@@ -66,6 +70,12 @@ export interface WorkerDeps {
 		commitFix: typeof commitFix;
 		pushBranch: typeof pushBranch;
 		defaultBranch: typeof defaultBranch;
+		/** Fresh clone at the base commit; the worktree the worker trusts. */
+		createTrustedWorktree: typeof createTrustedWorktree;
+		/** Copy only file content from the agent worktree into the trusted clone. */
+		applyAgentChanges: typeof applyAgentChanges;
+		/** Current HEAD, compared before push to detect a rewritten commit. */
+		headCommit: typeof headCommit;
 	};
 	/** Worker-side reproduction rerun; injectable so tests run without git or node scripts. */
 	verifyReproduction: (options: { worktree: string; base: string; branch: string; run?: CommandRunner }) => Promise<ReproVerification>;
@@ -95,7 +105,18 @@ export interface WorkerResult {
 
 export const DEFAULT_DEPS: WorkerDeps = {
 	createGithubClient: (repo, token) => new GitHubClient(repo, ghExec(token)),
-	git: { cloneRepo, captureBase, createFixBranch, collectChanges, commitFix, pushBranch, defaultBranch },
+	git: {
+		cloneRepo,
+		captureBase,
+		createFixBranch,
+		collectChanges,
+		commitFix,
+		pushBranch,
+		defaultBranch,
+		createTrustedWorktree,
+		applyAgentChanges,
+		headCommit,
+	},
 	verifyReproduction,
 	verifySuite,
 	removeWorktree: (path) => rm(path, { recursive: true, force: true }),
@@ -205,6 +226,8 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 	);
 
 	const worktree = `${config.workDir}/${record.id}`;
+	const trustedWorktree = `${worktree}-trusted`;
+	let trustedCreated = false;
 	try {
 		const issue = await client.getIssue(config.issue);
 		await deps.git.cloneRepo(config.repo, worktree, { token: config.githubToken, protocol: config.gitProtocol });
@@ -227,9 +250,6 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		const containerRuntime: ContainerRuntime | undefined = container
 			? { exec: container.exec, run: container.run, searchTool: container.searchTool }
 			: undefined;
-		// The rerun evidence path executes untrusted repo content; with a
-		// container active it must not touch the host either.
-		const rerunRunner: CommandRunner | undefined = container ? containerCommandRunner(container.run) : undefined;
 
 		const { session, dispose, rates } = await deps.createSession({
 			cwd: worktree,
@@ -286,79 +306,122 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		}
 
 		const outcome = parseOutcome(lastAssistantText(session));
-		const changes = await deps.git.collectChanges(worktree, base);
 
-		if (outcome.kind === "fixed" && changes.dirty) {
-			await deps.git.commitFix(worktree, config.issue, outcome.summary, base);
-			// Change-surface guard: a fix too large to review is a design problem,
-			// not a mechanical repair.
-			const surface = checkDiffSurface(changes.stat);
-			if (!surface.ok) {
-				const result = await finish(`Diff guard rejected: ${surface.reason}. No PR opened.`, "diff_too_large");
-				await comment(
-					`IssuePilot stopped: the change surface is too large for a mechanical fix (${surface.reason}). A human needs to design the approach.\n\nNo PR was opened. The work is on branch \`${branch}\` if a human wants to pick it up.`,
-				);
-				return result;
-			}
-			// Evidence is enforced by rerunning the repro, not by trusting the agent:
-			// it must fail against the base commit and pass on the fix.
-			const repro = await deps.verifyReproduction({ worktree, base, branch, run: rerunRunner });
-			if (!repro.ok) {
-				const result = await finish(`Reproduction evidence rejected: ${repro.reason}. No PR opened.`, "no_reproduction_evidence");
-				await comment(
-					`IssuePilot stopped: the reproduction evidence was rejected.\n\n${repro.reason}\n\nNo PR was opened. The work is on branch \`${branch}\` if a human wants to pick it up.`,
-				);
-				return result;
-			}
-			record.reproEvidence = repro.evidence;
-			// Full-suite evidence is enforced by a worker rerun too: a suite that
-			// passed at base and fails on the fix blocks the PR; a suite already
-			// red at base is recorded as pre-existing, not this fix's fault.
-			const suite = await deps.verifySuite({
-				worktree,
-				base,
-				branch,
-				timeoutMs: config.suiteTimeoutMinutes * 60 * 1000,
-				run: rerunRunner,
-			});
-			if (!suite.ok) {
-				const result = await finish(`Test suite rejected: ${suite.reason}. No PR opened.`, "tests_failed");
-				await comment(
-					`IssuePilot stopped: the project test suite fails on the fix.\n\n${suite.reason}\n\nNo PR was opened. The work is on branch \`${branch}\` if a human wants to pick it up.`,
-				);
-				return result;
-			}
-			record.suiteEvidence = suite.evidence ?? undefined;
-			if (config.gitProtocol === "https" && !config.githubToken) {
-				throw new Error("GITHUB_TOKEN is required to push over https; set it or use ISSUEPILOT_GIT_PROTOCOL=ssh");
-			}
-			await deps.git.pushBranch(worktree, branch, config.githubToken ?? "", config.gitProtocol);
-			const defaultBranchName = await deps.git.defaultBranch(worktree);
-			const prUrl = await client.openDraftPr({
-				branch,
-				base: defaultBranchName,
-				title: `fix: ${issue.title} (#${config.issue})`,
-				body: prBody({ issue: config.issue, summary: outcome.summary, stat: changes.stat, runId: record.id }),
-			});
-			record.prUrl = prUrl;
-			record.status = "pr_opened";
-			const result = await finish(`Draft PR opened: ${prUrl}`, undefined);
-			await comment(`IssuePilot opened draft PR: ${prUrl}\n\nSummary: ${outcome.summary}\n\n${changes.stat}\n\nReview required; the PR is never merged automatically.`);
+		if (outcome.kind !== "fixed") {
+			record.failureCategory = failureCategory(outcome);
+			const reason = outcome.kind === "no_result" ? "agent produced no RESULT line" : outcome.reason;
+			const result = await finish(`Agent could not complete the fix: ${reason}`, record.failureCategory);
+			await comment(
+				`IssuePilot could not fix this issue automatically. Reason: ${reason}\n\nNo PR was opened. A human can pick this up with the context above.`,
+			);
 			return result;
 		}
 
-		if (outcome.kind === "fixed") {
+		// The agent's worktree — including its .git — is untrusted. Freeze it,
+		// then build a fresh clone at the base commit and copy only file content
+		// across. Commits, evidence runs, and the push happen in the trusted copy,
+		// so hooks, config rewrites, and index games cannot reach the host git.
+		if (container) {
+			await deps.stopContainer(container);
+			container = undefined;
+		}
+		await deps.git.createTrustedWorktree({
+			repo: config.repo,
+			targetWorktree: trustedWorktree,
+			base,
+			branch,
+			token: config.githubToken,
+			protocol: config.gitProtocol,
+		});
+		trustedCreated = true;
+		await deps.git.applyAgentChanges({ sourceWorktree: worktree, targetWorktree: trustedWorktree, base });
+
+		const changes = await deps.git.collectChanges(trustedWorktree, base);
+		if (!changes.dirty) {
 			const result = await finish("Agent reported FIXED but the worktree has no changes.", "no_changes");
 			await comment("IssuePilot stopped: it reported success but produced no changes. No PR was opened.");
 			return result;
 		}
 
-		record.failureCategory = failureCategory(outcome);
-		const reason = outcome.kind === "no_result" ? "agent produced no RESULT line" : outcome.reason;
-		const result = await finish(`Agent could not complete the fix: ${reason}`, record.failureCategory);
-		await comment(
-			`IssuePilot could not fix this issue automatically. Reason: ${reason}\n\nNo PR was opened. A human can pick this up with the context above.`,
+		const fixCommit = await deps.git.commitFix(trustedWorktree, config.issue, outcome.summary, base);
+		// Change-surface guard: a fix too large to review is a design problem,
+		// not a mechanical repair.
+		const surface = checkDiffSurface(changes.stat);
+		if (!surface.ok) {
+			const result = await finish(`Diff guard rejected: ${surface.reason}. No PR opened.`, "diff_too_large");
+			await comment(
+				`IssuePilot stopped: the change surface is too large for a mechanical fix (${surface.reason}). A human needs to design the approach.\n\nNo PR was opened. The work is on branch \`${branch}\` if a human wants to pick it up.`,
+			);
+			return result;
+		}
+		// Evidence runs against the trusted worktree, inside a container mounted
+		// on it when isolation is configured (host mode is an explicit opt-in).
+		if (config.execImage) {
+			container = await deps.startContainer({
+				image: config.execImage,
+				name: `issuepilot-${record.id}-verify`,
+				worktree: trustedWorktree,
+			});
+		}
+		const rerunRunner: CommandRunner | undefined = container ? containerCommandRunner(container.run) : undefined;
+
+		// Evidence is enforced by rerunning the repro, not by trusting the agent:
+		// it must fail against the base commit and pass on the fix.
+		const repro = await deps.verifyReproduction({ worktree: trustedWorktree, base, branch, run: rerunRunner });
+		if (!repro.ok) {
+			const result = await finish(`Reproduction evidence rejected: ${repro.reason}. No PR opened.`, "no_reproduction_evidence");
+			await comment(
+				`IssuePilot stopped: the reproduction evidence was rejected.\n\n${repro.reason}\n\nNo PR was opened. The work is on branch \`${branch}\` if a human wants to pick it up.`,
+			);
+			return result;
+		}
+		record.reproEvidence = repro.evidence;
+		// Full-suite evidence is enforced by a worker rerun too: a suite that
+		// passed at base and fails on the fix blocks the PR; a suite already
+		// red at base is recorded as pre-existing, not this fix's fault.
+		const suite = await deps.verifySuite({
+			worktree: trustedWorktree,
+			base,
+			branch,
+			timeoutMs: config.suiteTimeoutMinutes * 60 * 1000,
+			run: rerunRunner,
+		});
+		if (!suite.ok) {
+			const result = await finish(`Test suite rejected: ${suite.reason}. No PR opened.`, "tests_failed");
+			await comment(
+				`IssuePilot stopped: the project test suite fails on the fix.\n\n${suite.reason}\n\nNo PR was opened. The work is on branch \`${branch}\` if a human wants to pick it up.`,
+			);
+			return result;
+		}
+		record.suiteEvidence = suite.evidence ?? undefined;
+		// Evidence scripts run in a container with the trusted worktree mounted and
+		// could rewrite the commit after the change-surface guard ran. Push only
+		// the commit that was guarded and verified.
+		const headAfterEvidence = await deps.git.headCommit(trustedWorktree);
+		if (headAfterEvidence !== fixCommit) {
+			throw new Error("trusted worktree commit changed while evidence ran; refusing to push an unverified change");
+		}
+		if (config.gitProtocol === "https" && !config.githubToken) {
+			throw new Error("GITHUB_TOKEN is required to push over https; set it or use ISSUEPILOT_GIT_PROTOCOL=ssh");
+		}
+		await deps.git.pushBranch(
+			trustedWorktree,
+			branch,
+			config.githubToken ?? "",
+			config.gitProtocol,
+			githubRemoteUrl(config.repo, config.gitProtocol),
 		);
+		const defaultBranchName = await deps.git.defaultBranch(trustedWorktree);
+		const prUrl = await client.openDraftPr({
+			branch,
+			base: defaultBranchName,
+			title: `fix: ${issue.title} (#${config.issue})`,
+			body: prBody({ issue: config.issue, summary: outcome.summary, stat: changes.stat, runId: record.id }),
+		});
+		record.prUrl = prUrl;
+		record.status = "pr_opened";
+		const result = await finish(`Draft PR opened: ${prUrl}`, undefined);
+		await comment(`IssuePilot opened draft PR: ${prUrl}\n\nSummary: ${outcome.summary}\n\n${changes.stat}\n\nReview required; the PR is never merged automatically.`);
 		return result;
 	} catch (error) {
 		const message = timedOut
@@ -378,9 +441,12 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		// Failed runs keep their worktree for a human to pick up; successful and
 		// budget-aborted runs clean up when configured.
 		if (config.cleanupWorktrees && record.status !== "failed") {
-			await deps.removeWorktree(worktree).catch((error: unknown) => {
-				console.error(`[issuepilot] failed to remove worktree: ${error instanceof Error ? error.message : error}`);
-			});
+			const worktrees = trustedCreated ? [worktree, trustedWorktree] : [worktree];
+			for (const dir of worktrees) {
+				await deps.removeWorktree(dir).catch((error: unknown) => {
+					console.error(`[issuepilot] failed to remove worktree: ${error instanceof Error ? error.message : error}`);
+				});
+			}
 		}
 	}
 }

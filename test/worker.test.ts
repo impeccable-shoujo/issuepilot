@@ -46,6 +46,7 @@ function makeDeps(options: {
 		containers: string[];
 		sessionOptions: Array<{ containerRuntime?: unknown }>;
 		reproRunners: unknown[];
+		trusted: string[];
 	} = {
 		git: [],
 		comments: [],
@@ -56,6 +57,7 @@ function makeDeps(options: {
 		containers: [],
 		sessionOptions: [],
 		reproRunners: [],
+		trusted: [],
 	};
 	const deps: WorkerDeps = {
 		createGithubClient: (_repo, token) => {
@@ -93,10 +95,17 @@ function makeDeps(options: {
 				calls.git.push(`commit #${issue} ${summary}`);
 				return "abc1234";
 			},
+			headCommit: async () => "abc1234",
 			pushBranch: async (_dir, branch) => {
 				calls.git.push(`push ${branch}`);
 			},
 			defaultBranch: async () => "main",
+			createTrustedWorktree: async (trustedOptions) => {
+				calls.trusted.push(`create ${trustedOptions.targetWorktree} ${trustedOptions.base} ${trustedOptions.branch}`);
+			},
+			applyAgentChanges: async (applyOptions) => {
+				calls.trusted.push(`apply ${applyOptions.sourceWorktree} ${applyOptions.targetWorktree}`);
+			},
 		},
 		verifyReproduction: async (reproOptions) => {
 			calls.reproRunners.push(reproOptions.run);
@@ -237,6 +246,8 @@ describe("worker pipeline", () => {
 		expect(result.record.failureCategory).toBe("cannot_reproduce");
 		expect(result.prUrl).toBeUndefined();
 		expect(calls.prs.length).toBe(0);
+		// No fix means no trusted clone is built.
+		expect(calls.trusted.length).toBe(0);
 		expect(calls.comments[1]).toContain("CANNOT_REPRODUCE".length > 0 ? "Reason" : "Reason");
 		expect(calls.comments[1]).toContain("no failing test");
 	});
@@ -307,15 +318,52 @@ describe("worker pipeline", () => {
 
 		expect(result.record.status).toBe("pr_opened");
 		expect(result.record.containerImage).toBe("node:24-slim");
-		// name = issuepilot-<run id>, worktree mounted from the run's work dir.
-		const started = calls.containers.find((entry) => entry.startsWith("start node:24-slim issuepilot-"));
-		expect(started).toBeDefined();
-		expect(started).toContain(`${workDir}/`);
+		// One container runs the agent session on the untrusted worktree; a second
+		// one runs evidence on the trusted clone.
+		const starts = calls.containers.filter((entry) => entry.startsWith("start node:24-slim issuepilot-"));
+		expect(starts.length).toBe(2);
+		expect(starts[0]).toContain(`${workDir}/`);
+		expect(starts[0]).not.toContain("-trusted");
+		expect(starts[1]).toContain(`${workDir}/`);
+		expect(starts[1]).toContain("-trusted");
 		// The session must receive the container-backed tool runtime.
 		expect(calls.sessionOptions[0]?.containerRuntime).toBeDefined();
 		// Evidence reruns (untrusted code) route into the container too.
 		expect(calls.reproRunners[0]).toBeDefined();
-		expect(calls.containers.filter((entry) => entry === "stop").length).toBe(1);
+		expect(calls.containers.filter((entry) => entry === "stop").length).toBe(2);
+	});
+
+	it("delivers from a trusted clone seeded with only the agent's file changes", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const config = testConfig({ comment: false });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("pr_opened");
+		expect(calls.trusted.length).toBe(2);
+		expect(calls.trusted[0]).toContain("create ");
+		expect(calls.trusted[0]).toContain("base-sha");
+		expect(calls.trusted[0]).toContain("issuepilot/issue-42");
+		expect(calls.trusted[1]).toContain("apply ");
+		expect(calls.trusted[1]).toContain(`${workDir}/`);
+		expect(calls.trusted[1]).toContain("-trusted");
+	});
+
+	it("refuses to push when evidence rewrites the trusted commit", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		// commitFix returns abc1234; the post-evidence HEAD is different.
+		deps.git.headCommit = async () => "tampered-sha";
+
+		const result = await runIssue(testConfig({ comment: false }), deps);
+
+		expect(result.record.status).toBe("failed");
+		expect(result.record.failureCategory).toBe("infra_error");
+		expect(calls.prs.length).toBe(0);
+		expect(calls.git.some((entry) => entry.startsWith("push"))).toBe(false);
 	});
 
 	it("stops the container even when the run fails with an infra error", async () => {
@@ -523,7 +571,10 @@ describe("worker pipeline", () => {
 		const success = makeDeps({ session: successSession, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
 		const successResult = await runIssue(config, success.deps);
 		expect(successResult.record.status).toBe("pr_opened");
-		expect(success.calls.removed).toEqual([`${workDir}/${successResult.record.id}`]);
+		expect(success.calls.removed).toEqual([
+			`${workDir}/${successResult.record.id}`,
+			`${workDir}/${successResult.record.id}-trusted`,
+		]);
 
 		const budgetSession = fakeSession([assistantMessage("mid-work")]);
 		const budget = makeDeps({ session: budgetSession, changes: { dirty: false, stat: "" } });
