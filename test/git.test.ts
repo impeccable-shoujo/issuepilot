@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
-import { captureBase, collectChanges, commitFix, createFixBranch, defaultBranch, httpsPushConfig, pushBranch } from "../src/git.ts";
+import { captureBase, cloneConfig, collectChanges, commitFix, createFixBranch, defaultBranch, httpsPushConfig, pushBranch } from "../src/git.ts";
 
 const exec = promisify(execFile);
 
@@ -65,6 +65,31 @@ describe("https push config", () => {
 		});
 		expect(output).toContain("username=x-access-token");
 		expect(output).toContain("password=fill-probe-token");
+	});
+});
+
+describe("clone config", () => {
+	it("authenticates an https clone from the child environment, never argv", () => {
+		const { args, env } = cloneConfig("owner/private", "work/x", "https", "secret-token");
+		expect(args).toContain("clone");
+		expect(args.at(-2)).toBe("https://github.com/owner/private.git");
+		expect(args.at(-1)).toBe("work/x");
+		for (const arg of args) expect(arg).not.toContain("secret-token");
+		expect(env?.ISSUEPILOT_PUSH_TOKEN).toBe("secret-token");
+		expect(env?.GIT_TERMINAL_PROMPT).toBe("0");
+	});
+
+	it("disables terminal prompts for an unauthenticated https clone", () => {
+		const { args, env } = cloneConfig("owner/public", "work/x", "https", undefined);
+		expect(args.join(" ")).not.toContain("credential.helper");
+		expect(env).toEqual({ GIT_TERMINAL_PROMPT: "0" });
+	});
+
+	it("uses the ssh remote without a token", () => {
+		const { args, env } = cloneConfig("owner/repo", "work/x", "ssh", "ignored");
+		expect(args).toContain("git@github.com:owner/repo.git");
+		expect(args.join(" ")).not.toContain("credential.helper");
+		expect(env).toBeUndefined();
 	});
 });
 

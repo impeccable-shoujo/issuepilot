@@ -9,7 +9,7 @@
 import { execFile } from "node:child_process";
 
 export interface GitOptions {
-	/** GitHub token for push; optional for read-only operations. */
+	/** GitHub token for clone and push; optional for read-only operations. */
 	token: string | undefined;
 	/** Transport for remote access; ssh uses the local agent's keys. Defaults to https. */
 	protocol?: "https" | "ssh";
@@ -62,10 +62,31 @@ function remoteUrl(repo: string, protocol: "https" | "ssh"): string {
 	return protocol === "ssh" ? `git@github.com:${repo}.git` : `https://github.com/${repo}.git`;
 }
 
+/**
+ * Arguments and child environment for a clone. https clones authenticate with
+ * the same credential helper as pushes (token in the child environment), so a
+ * private repository clones without the token appearing in argv; without a
+ * token, terminal prompts are disabled so a private clone fails fast instead
+ * of waiting for input. Pure; testable.
+ */
+export function cloneConfig(
+	repo: string,
+	dir: string,
+	protocol: "https" | "ssh",
+	token: string | undefined,
+): { args: string[]; env: Record<string, string> | undefined } {
+	// autocrlf off: end-of-line conversion would otherwise rewrite every cloned file.
+	const cloneArgs = ["-c", "core.autocrlf=false", "clone", "--depth=50", remoteUrl(repo, protocol), dir];
+	if (protocol === "ssh") return { args: cloneArgs, env: undefined };
+	if (!token) return { args: cloneArgs, env: { GIT_TERMINAL_PROMPT: "0" } };
+	const auth = httpsPushConfig(token);
+	return { args: [...auth.args, ...cloneArgs], env: auth.env };
+}
+
 /** Shallow-clone `repo` into `dir`, with enough history for a meaningful diff. */
 export async function cloneRepo(repo: string, dir: string, options: GitOptions): Promise<void> {
-	// autocrlf off: end-of-line conversion would otherwise rewrite every cloned file.
-	await run(["-c", "core.autocrlf=false", "clone", "--depth=50", remoteUrl(repo, options.protocol ?? "https"), dir], options);
+	const { args, env } = cloneConfig(repo, dir, options.protocol ?? "https", options.token);
+	await run(args, { ...options, env: env ? { ...options.env, ...env } : options.env });
 }
 
 /** Capture the branch-point commit; the baseline the fix diff is measured against. */
