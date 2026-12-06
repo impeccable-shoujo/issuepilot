@@ -31,6 +31,11 @@ describe("isPrivateAddress", () => {
 		expect(isPrivateAddress("169.254.169.254")).toBe(true);
 		expect(isPrivateAddress("0.0.0.0")).toBe(true);
 		expect(isPrivateAddress("100.64.0.1")).toBe(true);
+		// Reserved / documentation / multicast / benchmarking ranges.
+		expect(isPrivateAddress("192.0.0.1")).toBe(true);
+		expect(isPrivateAddress("198.18.0.1")).toBe(true);
+		expect(isPrivateAddress("224.0.0.1")).toBe(true);
+		expect(isPrivateAddress("240.0.0.1")).toBe(true);
 	});
 
 	it("allows public IPv4 addresses", () => {
@@ -40,13 +45,24 @@ describe("isPrivateAddress", () => {
 	});
 
 	it("blocks private IPv6 and IPv4-mapped IPv6", () => {
+		expect(isPrivateAddress("::")).toBe(true);
 		expect(isPrivateAddress("::1")).toBe(true);
 		expect(isPrivateAddress("fe80::1")).toBe(true);
 		expect(isPrivateAddress("fc00::1")).toBe(true);
 		expect(isPrivateAddress("fd12::1")).toBe(true);
+		expect(isPrivateAddress("ff02::1")).toBe(true);
 		expect(isPrivateAddress("::ffff:127.0.0.1")).toBe(true);
 		expect(isPrivateAddress("::FFFF:10.0.0.5")).toBe(true);
+		// The URL parser normalizes a mapped literal to this hex form, so it must
+		// be judged as the embedded IPv4 address.
+		expect(isPrivateAddress("::ffff:7f00:1")).toBe(true);
+		expect(isPrivateAddress("::ffff:c0a8:101")).toBe(true);
+		expect(isPrivateAddress("::ffff:a00:5")).toBe(true);
+		// NAT64 (64:ff9b::/96) embeds an IPv4 address too.
+		expect(isPrivateAddress("64:ff9b::7f00:1")).toBe(true);
 		expect(isPrivateAddress("2606:2800:220:1:248:1893:25c8:1946")).toBe(false);
+		expect(isPrivateAddress("::ffff:5db8:d822")).toBe(false);
+		expect(isPrivateAddress("64:ff9b::808:808")).toBe(false);
 	});
 
 	it("returns false for malformed addresses", () => {
@@ -76,6 +92,17 @@ describe("assertSafeUrl", () => {
 		await expect(
 			assertSafeUrl("http://169.254.169.254/latest/meta-data/"),
 		).rejects.toThrow("169.254.169.254");
+		// What the URL parser actually hands to the guard for a mapped literal:
+		// [::ffff:127.0.0.1] becomes ::ffff:7f00:1, not the dotted form.
+		await expect(assertSafeUrl("http://[::ffff:127.0.0.1]/")).rejects.toThrow("private or reserved");
+		await expect(assertSafeUrl("http://[::ffff:192.168.1.1]/")).rejects.toThrow("private or reserved");
+		await expect(assertSafeUrl("http://[::]/")).rejects.toThrow("private or reserved");
+		await expect(assertSafeUrl("http://[64:ff9b::7f00:1]/")).rejects.toThrow("private or reserved");
+	});
+
+	it("allows a public IPv4-mapped literal", async () => {
+		const target = await assertSafeUrl("http://[::ffff:93.184.216.34]/page");
+		expect(target.addresses).toEqual([{ address: "::ffff:5db8:d822", family: 6 }]);
 	});
 
 	it("rejects public-looking domains that resolve to private addresses", async () => {

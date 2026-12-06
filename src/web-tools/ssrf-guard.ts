@@ -31,18 +31,30 @@ const IPV4_BLOCKED: readonly (readonly [string, number])[] = [
 	["127.0.0.0", 8],
 	["169.254.0.0", 16],
 	["172.16.0.0", 12],
+	["192.0.0.0", 24],
 	["192.168.0.0", 16],
+	["198.18.0.0", 15],
+	["224.0.0.0", 4],
+	["240.0.0.0", 4],
 ];
 
-// Blocked IPv6 ranges: loopback, unique local, link-local.
+// Blocked IPv6 ranges: unspecified, loopback, unique local, link-local, multicast.
 const IPV6_BLOCKED: readonly (readonly [string, number])[] = [
+	["::", 128],
 	["::1", 128],
 	["fc00::", 7],
 	["fe80::", 10],
+	["ff00::", 8],
 ];
 
 const IPV4_BITS = 32n;
 const IPV6_BITS = 128n;
+
+// `::ffff:0:0/96` (IPv4-mapped) and `64:ff9b::/96` (NAT64): the low 32 bits are
+// an IPv4 address, so the decision must be made on that address. Checked as
+// `value >> 32` so the dotted and hex spellings are treated identically.
+const IPV4_MAPPED_HIGH = 0xffffn;
+const NAT64_HIGH = 0x0064ff9b0000000000000000n;
 
 function parseIPv4(ip: string): bigint | undefined {
 	const parts = ip.split(".");
@@ -85,6 +97,13 @@ function parseIPv6(ip: string): bigint | undefined {
 	return value;
 }
 
+/** The IPv4 address embedded in an IPv4-mapped or NAT64 IPv6 address. */
+function embeddedIPv4(value: bigint): bigint | undefined {
+	const high = value >> 32n;
+	if (high === IPV4_MAPPED_HIGH || high === NAT64_HIGH) return value & 0xffffffffn;
+	return undefined;
+}
+
 /** True when `ip` falls into a private or reserved network range. */
 export function isPrivateAddress(ip: string): boolean {
 	// IPv4-mapped IPv6 (::ffff:10.0.0.1) is judged as the embedded IPv4 address.
@@ -95,7 +114,12 @@ export function isPrivateAddress(ip: string): boolean {
 	}
 	if (ip.includes(":")) {
 		const value = parseIPv6(ip);
-		return value !== undefined && isBlocked(value, IPV6_BITS, IPV6_BLOCKED);
+		if (value === undefined) return false;
+		// `[::ffff:127.0.0.1]` is normalized by the URL parser to `::ffff:7f00:1`,
+		// so the dotted regex above never sees it; decide on the embedded IPv4.
+		const v4 = embeddedIPv4(value);
+		if (v4 !== undefined) return isPrivateIPv4(v4);
+		return isBlocked(value, IPV6_BITS, IPV6_BLOCKED);
 	}
 	const value = parseIPv4(ip);
 	return value !== undefined && isPrivateIPv4(value);
