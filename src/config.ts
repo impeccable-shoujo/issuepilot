@@ -89,6 +89,10 @@ export function resolveConfig(options: {
 	execImage?: string;
 	cleanupWorktrees?: boolean;
 	comment?: boolean;
+	/** Override for the run-record directory (tests use a temp dir). */
+	runsDir?: string;
+	/** Override for the worktree root (tests use a temp dir). */
+	workDir?: string;
 }): RunConfig {
 	return {
 		repo: options.repo,
@@ -102,8 +106,8 @@ export function resolveConfig(options: {
 		budgetTokens: options.budgetTokens ?? envNumber(process.env.ISSUEPILOT_BUDGET_TOKENS, DEFAULT_BUDGET_TOKENS),
 		timeoutMinutes: options.timeoutMinutes ?? envNumber(process.env.ISSUEPILOT_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES),
 		suiteTimeoutMinutes: envNumber(process.env.ISSUEPILOT_SUITE_TIMEOUT_MINUTES, DEFAULT_SUITE_TIMEOUT_MINUTES),
-		runsDir: process.env.ISSUEPILOT_RUNS_DIR ?? "runs",
-		workDir: process.env.ISSUEPILOT_WORK_DIR ?? "work",
+		runsDir: options.runsDir ?? process.env.ISSUEPILOT_RUNS_DIR ?? "runs",
+		workDir: options.workDir ?? process.env.ISSUEPILOT_WORK_DIR ?? "work",
 		cleanupWorktrees: options.cleanupWorktrees ?? process.env.ISSUEPILOT_CLEANUP_WORKTREES !== "0",
 		gitProtocol: process.env.ISSUEPILOT_GIT_PROTOCOL === "ssh" ? "ssh" : "https",
 		execImage: options.execImage ?? process.env.ISSUEPILOT_EXEC_IMAGE,

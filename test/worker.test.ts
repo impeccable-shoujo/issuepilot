@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { agentSafeEnv, resolveConfig } from "../src/config.ts";
 import type { SuiteEvidence } from "../src/runs.ts";
 import type { SafetyGateState } from "../src/safety/extension.ts";
@@ -151,6 +155,27 @@ function makeDeps(options: {
 
 const _gateState: SafetyGateState = { blocked: [] };
 
+// Tests must never write into the repository's runs/ or work/ directories:
+// those hold real run records, and a test record there corrupts `issuepilot eval`.
+let tempRoot: string;
+let runsDir: string;
+let workDir: string;
+
+beforeAll(async () => {
+	tempRoot = await mkdtemp(join(tmpdir(), "issuepilot-worker-test-"));
+	runsDir = join(tempRoot, "runs");
+	workDir = join(tempRoot, "work");
+});
+
+afterAll(async () => {
+	await rm(tempRoot, { recursive: true, force: true });
+});
+
+/** Config pinned to the test temp dirs; overrides are test-specific settings. */
+function testConfig(overrides: Parameters<typeof resolveConfig>[0] = {}) {
+	return resolveConfig({ repo: "owner/repo", issue: 42, runsDir, workDir, ...overrides });
+}
+
 // The delivery path requires a token to push; resolveConfig reads it here.
 beforeEach(() => {
 	process.env.GITHUB_TOKEN = "test-token";
@@ -179,7 +204,7 @@ describe("worker pipeline", () => {
 		const { runIssue } = await import("../src/worker.ts");
 		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
 		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: true });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: true });
 
 		const result = await runIssue(config, deps);
 
@@ -204,7 +229,7 @@ describe("worker pipeline", () => {
 		const { runIssue } = await import("../src/worker.ts");
 		const session = fakeSession([assistantMessage("RESULT: CANNOT_REPRODUCE no failing test")]);
 		const { deps, calls } = makeDeps({ session, changes: { dirty: false, stat: "" } });
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: true });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: true });
 
 		const result = await runIssue(config, deps);
 
@@ -222,7 +247,7 @@ describe("worker pipeline", () => {
 		// 120 tokens per message at $5000/Mtok = $0.60 per message; $1.20 total > $0.5 cap.
 		const rates: TokenRates = { input: 5000, output: 5000, cacheRead: 5000, cacheWrite: 5000 };
 		const { deps, calls } = makeDeps({ session, changes: { dirty: false, stat: "" }, rates });
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, budgetUsd: 0.5, comment: true });
+		const config = testConfig({ repo: "owner/repo", issue: 42, budgetUsd: 0.5, comment: true });
 
 		// The budget check runs on session events; fire one as soon as the worker subscribes.
 		session.subscribe = (fn: (event: unknown) => void) => {
@@ -242,7 +267,7 @@ describe("worker pipeline", () => {
 		const { runIssue } = await import("../src/worker.ts");
 		const session = fakeSession([assistantMessage("mid-work"), assistantMessage("more")]);
 		const { deps, calls } = makeDeps({ session, changes: { dirty: false, stat: "" }, rates: undefined });
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, budgetTokens: 200, comment: true });
+		const config = testConfig({ repo: "owner/repo", issue: 42, budgetTokens: 200, comment: true });
 
 		session.subscribe = (fn: (event: unknown) => void) => {
 			fn(undefined);
@@ -263,7 +288,7 @@ describe("worker pipeline", () => {
 		const { runIssue } = await import("../src/worker.ts");
 		const session = fakeSession([assistantMessage("RESULT: FIXED nothing actually changed")]);
 		const { deps, calls } = makeDeps({ session, changes: { dirty: false, stat: "" } });
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
 
 		const result = await runIssue(config, deps);
 
@@ -276,7 +301,7 @@ describe("worker pipeline", () => {
 		const { runIssue } = await import("../src/worker.ts");
 		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
 		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false, execImage: "node:24-slim" });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false, execImage: "node:24-slim" });
 
 		const result = await runIssue(config, deps);
 
@@ -285,7 +310,7 @@ describe("worker pipeline", () => {
 		// name = issuepilot-<run id>, worktree mounted from the run's work dir.
 		const started = calls.containers.find((entry) => entry.startsWith("start node:24-slim issuepilot-"));
 		expect(started).toBeDefined();
-		expect(started?.includes(" work/")).toBe(true);
+		expect(started).toContain(`${workDir}/`);
 		// The session must receive the container-backed tool runtime.
 		expect(calls.sessionOptions[0]?.containerRuntime).toBeDefined();
 		// Evidence reruns (untrusted code) route into the container too.
@@ -300,7 +325,7 @@ describe("worker pipeline", () => {
 		deps.git.collectChanges = async () => {
 			throw new Error("git exploded");
 		};
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false, execImage: "node:24-slim" });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false, execImage: "node:24-slim" });
 
 		const result = await runIssue(config, deps);
 
@@ -313,7 +338,7 @@ describe("worker pipeline", () => {
 		const { runIssue } = await import("../src/worker.ts");
 		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
 		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
 
 		const result = await runIssue(config, deps);
 		expect(result.record.status).toBe("pr_opened");
@@ -324,7 +349,7 @@ describe("worker pipeline", () => {
 
 	it("classifies blocked reasons from the machine-readable category token", async () => {
 		const { runIssue } = await import("../src/worker.ts");
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
 
 		const design = fakeSession([assistantMessage("RESULT: BLOCKED design the public API shape needs a human decision")]);
 		const designResult = await runIssue(config, makeDeps({ session: design, changes: { dirty: false, stat: "" } }).deps);
@@ -340,7 +365,7 @@ describe("worker pipeline", () => {
 		const session = fakeSession([assistantMessage("RESULT: FIXED huge rework")]);
 		const lines = ` src/x.ts | 160 ${"+".repeat(10)}`;
 		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: `${lines}\n 1 file changed, 160 insertions(+)` } });
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: true });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: true });
 
 		const result = await runIssue(config, deps);
 
@@ -361,7 +386,7 @@ describe("worker pipeline", () => {
 			changes: { dirty: true, stat: " src/x.ts | 2 +" },
 			repro: { ok: false, reason: "repro script passed against the base commit — it does not reproduce the reported bug" },
 		});
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: true });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: true });
 
 		const result = await runIssue(config, deps);
 
@@ -386,7 +411,7 @@ describe("worker pipeline", () => {
 				reason: "test suite passed at the base commit but fails on the fixed code (exit 1)\nboom",
 			},
 		});
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: true });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: true });
 
 		const result = await runIssue(config, deps);
 
@@ -411,7 +436,7 @@ describe("worker pipeline", () => {
 				evidence: { command: "npm test", status: "pre_existing_failure", fixRun: "exit 1", baseRun: "exit 1" },
 			},
 		});
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
 
 		const result = await runIssue(config, deps);
 
@@ -428,7 +453,7 @@ describe("worker pipeline", () => {
 
 	it("skips the suite rerun when the repo has no test script, and never reruns it after a repro rejection", async () => {
 		const { runIssue } = await import("../src/worker.ts");
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
 
 		const cleanSession = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
 		const clean = makeDeps({
@@ -461,7 +486,7 @@ describe("worker pipeline", () => {
 			await new Promise((resolve) => setTimeout(resolve, 400));
 		};
 		const { deps, calls } = makeDeps({ session: slowSession, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, timeoutMinutes: 0.002, comment: true });
+		const config = testConfig({ repo: "owner/repo", issue: 42, timeoutMinutes: 0.002, comment: true });
 
 		const result = await runIssue(config, deps);
 
@@ -480,25 +505,25 @@ describe("worker pipeline", () => {
 		process.env.GITHUB_TOKEN = "worker-secret";
 		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
 		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
 
 		await runIssue(config, deps);
 
 		expect(calls.tokens).toEqual(["worker-secret"]);
 		expect(process.env.GITHUB_TOKEN).toBe("worker-secret");
 		expect(agentSafeEnv()).not.toHaveProperty("GITHUB_TOKEN");
-		expect(resolveConfig({ repo: "owner/repo", issue: 43 })).toMatchObject({ githubToken: "worker-secret" });
+		expect(testConfig({ repo: "owner/repo", issue: 43 })).toMatchObject({ githubToken: "worker-secret" });
 	});
 
 	it("cleans up the worktree on success and budget abort, keeps it on failure", async () => {
 		const { runIssue } = await import("../src/worker.ts");
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: false });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
 
 		const successSession = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
 		const success = makeDeps({ session: successSession, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
 		const successResult = await runIssue(config, success.deps);
 		expect(successResult.record.status).toBe("pr_opened");
-		expect(success.calls.removed).toEqual([`work/${successResult.record.id}`]);
+		expect(success.calls.removed).toEqual([`${workDir}/${successResult.record.id}`]);
 
 		const budgetSession = fakeSession([assistantMessage("mid-work")]);
 		const budget = makeDeps({ session: budgetSession, changes: { dirty: false, stat: "" } });
@@ -511,7 +536,7 @@ describe("worker pipeline", () => {
 
 		const abortedSession = fakeSession([assistantMessage("mid-work")]);
 		const aborted = makeDeps({ session: abortedSession, changes: { dirty: false, stat: "" }, rates: undefined });
-		const abortedConfig = resolveConfig({ repo: "owner/repo", issue: 42, budgetTokens: 50, comment: false });
+		const abortedConfig = testConfig({ repo: "owner/repo", issue: 42, budgetTokens: 50, comment: false });
 		abortedSession.subscribe = (fn: (event: unknown) => void) => {
 			fn(undefined);
 			return () => {};
@@ -528,7 +553,7 @@ describe("worker pipeline", () => {
 		deps.git.cloneRepo = async () => {
 			throw new Error("network down");
 		};
-		const config = resolveConfig({ repo: "owner/repo", issue: 42, comment: true });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: true });
 
 		const result = await runIssue(config, deps);
 
@@ -536,5 +561,17 @@ describe("worker pipeline", () => {
 		expect(result.record.failureCategory).toBe("infra_error");
 		expect(result.record.outcome).toContain("network down");
 		expect(calls.comments.at(-1)).toContain("internal error");
+	});
+
+	it("writes run records under the configured temp dir, never the repository runs/ dir", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
+		const { deps } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const config = testConfig({ comment: false });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.recordPath).toBe(`${runsDir}/${result.record.id}.json`);
+		expect(existsSync(join(process.cwd(), "runs", `${result.record.id}.json`))).toBe(false);
 	});
 });
