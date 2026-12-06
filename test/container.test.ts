@@ -72,6 +72,14 @@ describe("docker argument builders", () => {
 		]);
 		// stdin-fed writes attach the caller's stdin.
 		expect(dockerArgvExecArgs("cid123", ["sh", "-c", 'cat > "$1"'], undefined, true).slice(0, 3)).toEqual(["exec", "-i", "--workdir"]);
+		// Evidence snapshots run in a subdirectory of the mount.
+		expect(dockerArgvExecArgs("cid123", ["node"], undefined, false, "/work/fix")).toEqual([
+			"exec",
+			"--workdir",
+			"/work/fix",
+			"cid123",
+			"node",
+		]);
 	});
 });
 

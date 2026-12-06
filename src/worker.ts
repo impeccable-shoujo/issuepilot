@@ -6,20 +6,24 @@
  */
 
 import { rm } from "node:fs/promises";
+import { relative, sep } from "node:path";
 import { type ContainerRuntime, createFixSession } from "./agent/session.ts";
-import { type CommandRunner, containerCommandRunner } from "./command-run.ts";
+import { type CommandRunner, containerCommandRunner, hostCommandRunner } from "./command-run.ts";
 import type { RunConfig } from "./config.ts";
 import { type RunningContainer, startContainer } from "./container.ts";
 import { checkDiffSurface } from "./diffguard.ts";
 import {
+	addedFiles,
 	applyAgentChanges,
 	captureBase,
 	cloneRepo,
 	collectChanges,
 	commitFix,
+	createEvidenceTrees,
 	createFixBranch,
 	createTrustedWorktree,
 	defaultBranch,
+	disposeEvidenceTrees,
 	githubRemoteUrl,
 	headCommit,
 	pushBranch,
@@ -76,11 +80,16 @@ export interface WorkerDeps {
 		applyAgentChanges: typeof applyAgentChanges;
 		/** Current HEAD, compared before push to detect a rewritten commit. */
 		headCommit: typeof headCommit;
+		/** Files added on HEAD relative to base, used by the suite guard. */
+		addedFiles: typeof addedFiles;
+		/** Disposable fix/base snapshots for evidence reruns. */
+		createEvidenceTrees: typeof createEvidenceTrees;
+		disposeEvidenceTrees: typeof disposeEvidenceTrees;
 	};
 	/** Worker-side reproduction rerun; injectable so tests run without git or node scripts. */
-	verifyReproduction: (options: { worktree: string; base: string; branch: string; run?: CommandRunner }) => Promise<ReproVerification>;
+	verifyReproduction: (options: Parameters<typeof verifyReproduction>[0]) => Promise<ReproVerification>;
 	/** Worker-side test-suite rerun before delivery; injectable so tests run without npm. */
-	verifySuite: (options: { worktree: string; base: string; branch: string; timeoutMs: number; run?: CommandRunner }) => Promise<SuiteVerification>;
+	verifySuite: (options: Parameters<typeof verifySuite>[0]) => Promise<SuiteVerification>;
 	/** Worktree removal; injectable so tests can assert cleanup without touching the filesystem. */
 	removeWorktree: (path: string) => Promise<void>;
 	/** Per-run container lifecycle (ISSUEPILOT_EXEC_IMAGE); injectable so tests never touch docker. */
@@ -116,6 +125,9 @@ export const DEFAULT_DEPS: WorkerDeps = {
 		createTrustedWorktree,
 		applyAgentChanges,
 		headCommit,
+		addedFiles,
+		createEvidenceTrees,
+		disposeEvidenceTrees,
 	},
 	verifyReproduction,
 	verifySuite,
@@ -228,6 +240,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 	const worktree = `${config.workDir}/${record.id}`;
 	const trustedWorktree = `${worktree}-trusted`;
 	let trustedCreated = false;
+	let evidenceRoot: string | undefined;
 	try {
 		const issue = await client.getIssue(config.issue);
 		await deps.git.cloneRepo(config.repo, worktree, { token: config.githubToken, protocol: config.gitProtocol });
@@ -354,20 +367,26 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			);
 			return result;
 		}
-		// Evidence runs against the trusted worktree, inside a container mounted
-		// on it when isolation is configured (host mode is an explicit opt-in).
+		// Evidence runs in disposable fix/base snapshots that carry no `.git`, so a
+		// repro or suite script cannot rewrite the trusted repository or leave
+		// side effects behind for a later checkout.
+		const evidence = await deps.git.createEvidenceTrees(trustedWorktree, base);
+		evidenceRoot = evidence.root;
 		if (config.execImage) {
 			container = await deps.startContainer({
 				image: config.execImage,
 				name: `issuepilot-${record.id}-verify`,
-				worktree: trustedWorktree,
+				worktree: evidence.root,
 			});
 		}
-		const rerunRunner: CommandRunner | undefined = container ? containerCommandRunner(container.run) : undefined;
+		const containerDir = (dir: string): string => `/work/${relative(evidence.root, dir).split(sep).join("/")}`;
+		const runFor = (dir: string): CommandRunner =>
+			container ? containerCommandRunner(container.run, containerDir(dir)) : hostCommandRunner(dir);
+		const added = await deps.git.addedFiles(trustedWorktree, base);
 
 		// Evidence is enforced by rerunning the repro, not by trusting the agent:
 		// it must fail against the base commit and pass on the fix.
-		const repro = await deps.verifyReproduction({ worktree: trustedWorktree, base, branch, run: rerunRunner });
+		const repro = await deps.verifyReproduction({ fixTree: evidence.fixTree, baseTree: evidence.baseTree, runFor });
 		if (!repro.ok) {
 			const result = await finish(`Reproduction evidence rejected: ${repro.reason}. No PR opened.`, "no_reproduction_evidence");
 			await comment(
@@ -380,11 +399,11 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		// passed at base and fails on the fix blocks the PR; a suite already
 		// red at base is recorded as pre-existing, not this fix's fault.
 		const suite = await deps.verifySuite({
-			worktree: trustedWorktree,
-			base,
-			branch,
+			fixTree: evidence.fixTree,
+			baseTree: evidence.baseTree,
 			timeoutMs: config.suiteTimeoutMinutes * 60 * 1000,
-			run: rerunRunner,
+			runFor,
+			addedFiles: added,
 		});
 		if (!suite.ok) {
 			const result = await finish(`Test suite rejected: ${suite.reason}. No PR opened.`, "tests_failed");
@@ -438,6 +457,12 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		created?.dispose();
 		// The container must go down whatever happened; its worktree mount dies with it.
 		if (container) await deps.stopContainer(container).catch(() => undefined);
+		// Evidence snapshots are disposable even when the run fails.
+		if (evidenceRoot && trustedCreated) {
+			await deps.git.disposeEvidenceTrees(trustedWorktree, evidenceRoot).catch((error: unknown) => {
+				console.error(`[issuepilot] failed to remove evidence snapshots: ${error instanceof Error ? error.message : error}`);
+			});
+		}
 		// Failed runs keep their worktree for a human to pick up; successful and
 		// budget-aborted runs clean up when configured.
 		if (config.cleanupWorktrees && record.status !== "failed") {

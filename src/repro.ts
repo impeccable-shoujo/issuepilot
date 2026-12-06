@@ -1,17 +1,14 @@
 /**
  * Reproduction evidence: locate the agent's repro script (`.issuepilot/repro.*`)
- * and rerun it twice — against the base commit it must fail, against the fix it
- * must pass. Both runs are executed by the worker, so the evidence never rests
- * on the agent's self-report.
+ * in the fix snapshot and rerun it twice — against the base snapshot it must
+ * fail, against the fix snapshot it must pass. Both runs are executed by the
+ * worker in disposable snapshots without `.git`, so the evidence never rests on
+ * the agent's self-report and script side effects cannot touch the repository.
  */
 
-import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { copyFile, mkdir, readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { type CommandRunner, type CommandRunResult, hostCommandRunner } from "./command-run.ts";
-import { checkoutBranch, checkoutCommit } from "./git.ts";
 import type { ReproEvidence } from "./runs.ts";
 
 /** Wall-clock cap for one repro run; a hanging repro is evidence of nothing. */
@@ -38,28 +35,33 @@ function reproCommand(script: string): string[] | undefined {
 	}
 }
 
-/**
- * Run the repro command in the repo checkout and capture exit code plus an
- * output tail. A non-zero exit is a result, not an error: the base run is
- * supposed to fail.
- */
+/** Run one repro command in the repo checkout and capture exit code plus an output tail. */
 function summarizeRun(run: CommandRunResult): string {
 	return `exit ${run.code}${run.output ? `\n${run.output}` : ""}`;
 }
 
+export interface ReproVerificationOptions {
+	/** Snapshot of the fix commit (contains the repro script). */
+	fixTree: string;
+	/** Snapshot of the base commit the fix must be compared against. */
+	baseTree: string;
+	/** Runner factory; the worker routes it into the verification container. */
+	runFor?: (dir: string) => CommandRunner;
+}
+
 /**
- * Verify reproduction evidence for a committed fix. The worktree must be clean
- * and on the fix branch; on return it is on the fix branch again regardless of
- * the verdict. The runner decides where the untrusted script executes: the
- * host worktree by default, or the run's container when one is active.
+ * Verify reproduction evidence for a committed fix. The fix snapshot is run
+ * first; the same script is then copied into the base snapshot. Neither tree
+ * carries `.git`, so the script cannot rewrite repository metadata or leave
+ * changes behind for a later checkout.
  */
-export async function verifyReproduction(options: { worktree: string; base: string; branch: string; run?: CommandRunner }): Promise<ReproVerification> {
-	const { worktree, base, branch } = options;
-	const runRepro: CommandRunner = options.run ?? hostCommandRunner(worktree);
+export async function verifyReproduction(options: ReproVerificationOptions): Promise<ReproVerification> {
+	const { fixTree, baseTree } = options;
+	const runFor = options.runFor ?? ((dir: string) => hostCommandRunner(dir));
 
 	let entries: string[];
 	try {
-		entries = await readdir(join(worktree, ".issuepilot"));
+		entries = await readdir(join(fixTree, ".issuepilot"));
 	} catch {
 		return { ok: false, reason: "no .issuepilot/repro.* script was committed with the fix" };
 	}
@@ -70,30 +72,16 @@ export async function verifyReproduction(options: { worktree: string; base: stri
 	const command = reproCommand(script);
 	if (!command) return { ok: false, reason: `unsupported repro script type: ${scriptName}` };
 
-	const fixRun = await runRepro(command, REPRO_TIMEOUT_MS);
+	const fixRun = await runFor(fixTree)(command, REPRO_TIMEOUT_MS);
 	if (fixRun.code !== 0) {
 		return { ok: false, reason: `repro script failed on the fixed code (exit ${fixRun.code})\n${fixRun.output.slice(-800)}` };
 	}
 
-	// Copy the script out first: at the base commit it is not tracked, so the
-	// checkout would remove it from the worktree.
-	const tempCopy = join(tmpdir(), `issuepilot-repro-${randomUUID()}${extname(scriptName)}`);
-	await copyFile(join(worktree, script), tempCopy);
-
-	await checkoutCommit(worktree, base);
-	let baseRun: CommandRunResult;
-	try {
-		// The base commit does not track the script, so its directory may be gone.
-		await mkdir(join(worktree, ".issuepilot"), { recursive: true });
-		await copyFile(tempCopy, join(worktree, script));
-		baseRun = await runRepro(command, REPRO_TIMEOUT_MS);
-	} finally {
-		// Remove our untracked copy before switching back: git refuses to
-		// check out a branch over an untracked file it also tracks.
-		await rm(join(worktree, script), { force: true });
-		await checkoutBranch(worktree, branch);
-		if (!existsSync(join(worktree, script))) await copyFile(tempCopy, join(worktree, script));
-	}
+	// The base snapshot does not track the script, but its directory may still
+	// exist if the script was added to an existing directory.
+	await mkdir(join(baseTree, ".issuepilot"), { recursive: true });
+	await copyFile(join(fixTree, script), join(baseTree, script));
+	const baseRun = await runFor(baseTree)(command, REPRO_TIMEOUT_MS);
 
 	if (baseRun.code === 0) {
 		return { ok: false, reason: "repro script passed against the base commit — it does not reproduce the reported bug" };

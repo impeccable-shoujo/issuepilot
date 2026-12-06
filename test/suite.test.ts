@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { createEvidenceTrees, disposeEvidenceTrees } from "../src/git.ts";
 import { detectSuite, parseTestCommand, verifySuite } from "../src/suite.ts";
 
 const exec = promisify(execFile);
@@ -52,6 +53,16 @@ async function makeRepo(options: RepoOptions): Promise<{ dir: string; base: stri
 	return { dir, base, branch: "issuepilot/issue-1" };
 }
 
+/** Snapshot pair plus cleanup for one verification run. */
+async function withTrees<T>(repo: { dir: string; base: string }, work: (trees: { fixTree: string; baseTree: string }) => Promise<T>): Promise<T> {
+	const trees = await createEvidenceTrees(repo.dir, repo.base);
+	try {
+		return await work(trees);
+	} finally {
+		await disposeEvidenceTrees(repo.dir, trees.root);
+	}
+}
+
 const TIMEOUT_MS = 60_000;
 
 describe("suite detection", () => {
@@ -90,13 +101,10 @@ describe("suite detection", () => {
 });
 
 describe("suite verification", () => {
-	it("records a passing suite and restores the branch", async () => {
-		const { dir, base, branch } = await makeRepo({
-			baseRunner: 'console.log("base");\nprocess.exit(0);\n',
-			fixRunner: 'console.log("fix");\nprocess.exit(0);\n',
-		});
+	it("records a passing suite", async () => {
+		const repo = await makeRepo({ baseRunner: 'console.log("base");\nprocess.exit(0);\n', fixRunner: 'console.log("fix");\nprocess.exit(0);\n' });
 
-		const result = await verifySuite({ worktree: dir, base, branch, timeoutMs: TIMEOUT_MS });
+		const result = await withTrees(repo, (trees) => verifySuite({ ...trees, timeoutMs: TIMEOUT_MS }));
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -104,28 +112,21 @@ describe("suite verification", () => {
 			expect(result.evidence?.fixRun).toContain("exit 0");
 			expect(result.evidence?.baseRun).toBeUndefined();
 		}
-		const head = (await exec("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dir })).stdout.trim();
-		expect(head).toBe(branch);
 	});
 
 	it("rejects a suite that passed at base but fails on the fix", async () => {
-		const { dir, base, branch } = await makeRepo({ baseRunner: "process.exit(0);\n", fixRunner: 'console.error("boom");\nprocess.exit(1);\n' });
+		const repo = await makeRepo({ baseRunner: "process.exit(0);\n", fixRunner: 'console.error("boom");\nprocess.exit(1);\n' });
 
-		const result = await verifySuite({ worktree: dir, base, branch, timeoutMs: TIMEOUT_MS });
+		const result = await withTrees(repo, (trees) => verifySuite({ ...trees, timeoutMs: TIMEOUT_MS }));
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.reason).toContain("passed at the base commit but fails on the fixed code");
-		const head = (await exec("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dir })).stdout.trim();
-		expect(head).toBe(branch);
 	});
 
 	it("records a pre-existing failure when the suite is also red at base", async () => {
-		const { dir, base, branch } = await makeRepo({
-			baseRunner: 'console.log("base");\nprocess.exit(1);\n',
-			fixRunner: 'console.log("fix");\nprocess.exit(1);\n',
-		});
+		const repo = await makeRepo({ baseRunner: 'console.log("base");\nprocess.exit(1);\n', fixRunner: 'console.log("fix");\nprocess.exit(1);\n' });
 
-		const result = await verifySuite({ worktree: dir, base, branch, timeoutMs: TIMEOUT_MS });
+		const result = await withTrees(repo, (trees) => verifySuite({ ...trees, timeoutMs: TIMEOUT_MS }));
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -148,55 +149,56 @@ describe("suite verification", () => {
 		const base = (await exec("git", ["rev-parse", "HEAD"], { cwd: dir })).stdout.trim();
 		await git("checkout", "-b", "issuepilot/issue-1");
 
-		const result = await verifySuite({ worktree: dir, base, branch: "issuepilot/issue-1", timeoutMs: TIMEOUT_MS });
+		const result = await withTrees({ dir, base }, (trees) => verifySuite({ ...trees, timeoutMs: TIMEOUT_MS }));
 
 		expect(result).toEqual({ ok: true, evidence: undefined });
 	});
 
 	it("fails closed when the fix adds a failing suite the base never had", async () => {
-		const { dir, base, branch } = await makeRepo({ packageOnFixOnly: true, fixRunner: "process.exit(1);\n" });
+		const repo = await makeRepo({ packageOnFixOnly: true, fixRunner: "process.exit(1);\n" });
 
-		const result = await verifySuite({ worktree: dir, base, branch, timeoutMs: TIMEOUT_MS });
+		const result = await withTrees(repo, (trees) => verifySuite({ ...trees, timeoutMs: TIMEOUT_MS }));
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.reason).toContain("the base commit has no test script to compare against");
 	});
 
 	it("routes the suite through an injected runner (container mode) without touching host npm", async () => {
-		const { dir, base, branch } = await makeRepo({ baseRunner: "process.exit(0);\n", fixRunner: 'console.log("fix");\nprocess.exit(0);\n' });
-		const runs: Array<{ command: string[]; timeoutMs: number }> = [];
-		const run = async (command: string[], timeoutMs: number) => {
-			runs.push({ command, timeoutMs });
+		const repo = await makeRepo({ baseRunner: "process.exit(0);\n", fixRunner: 'console.log("fix");\nprocess.exit(0);\n' });
+		const runs: Array<{ dir: string; command: string[]; timeoutMs: number }> = [];
+		const runFor = (dir: string) => async (command: string[], timeoutMs: number) => {
+			runs.push({ dir, command, timeoutMs });
 			return { code: 0, output: "suite output" };
 		};
 
-		const result = await verifySuite({ worktree: dir, base, branch, timeoutMs: TIMEOUT_MS, run });
+		const result = await withTrees(repo, (trees) => verifySuite({ ...trees, timeoutMs: TIMEOUT_MS, runFor }));
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
 			expect(result.evidence?.status).toBe("passed");
 			expect(result.evidence?.fixRun).toBe("exit 0\nsuite output");
 		}
-		// Every suite invocation went through the injected runner as raw argv;
-		// a passing fix run short-circuits before the base comparison.
-		expect(runs).toEqual([{ command: ["npm", "test"], timeoutMs: TIMEOUT_MS }]);
+		// A passing fix run short-circuits before the base comparison.
+		expect(runs).toHaveLength(1);
+		expect(runs[0]?.dir).toContain("fix");
+		expect(runs[0]?.command).toEqual(["npm", "test"]);
 	});
 
 	it("runs the explicit override through the injected runner", async () => {
-		const { dir, base, branch } = await makeRepo({ fixRunner: "process.exit(0);\n" });
+		const repo = await makeRepo({ fixRunner: "process.exit(0);\n" });
 		const runs: string[][] = [];
 		process.env.ISSUEPILOT_TEST_COMMAND = "python -m pytest -q";
 		try {
-			const result = await verifySuite({
-				worktree: dir,
-				base,
-				branch,
-				timeoutMs: TIMEOUT_MS,
-				run: async (command) => {
-					runs.push(command);
-					return { code: 0, output: "" };
-				},
-			});
+			const result = await withTrees(repo, (trees) =>
+				verifySuite({
+					...trees,
+					timeoutMs: TIMEOUT_MS,
+					runFor: () => async (command) => {
+						runs.push(command);
+						return { code: 0, output: "" };
+					},
+				}),
+			);
 			expect(runs).toEqual([["python", "-m", "pytest", "-q"]]);
 			expect(result.ok && result.evidence?.command).toBe("python -m pytest -q");
 		} finally {
@@ -220,7 +222,9 @@ describe("suite verification", () => {
 		await git("add", "--all");
 		await git("commit", "--message", "fix");
 
-		const result = await verifySuite({ worktree: dir, base, branch: "issuepilot/issue-1", timeoutMs: TIMEOUT_MS });
+		const result = await withTrees({ dir, base }, (trees) =>
+			verifySuite({ ...trees, timeoutMs: TIMEOUT_MS, addedFiles: ["test_example.py"] }),
+		);
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.reason).toContain("ISSUEPILOT_TEST_COMMAND");

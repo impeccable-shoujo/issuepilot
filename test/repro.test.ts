@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { createEvidenceTrees, disposeEvidenceTrees } from "../src/git.ts";
 import { verifyReproduction } from "../src/repro.ts";
 
 const exec = promisify(execFile);
@@ -34,8 +35,14 @@ afterEach(async () => {
 	}
 });
 
+interface RepoOptions {
+	/** Repro script file name under .issuepilot (default repro.cjs). */
+	reproName?: string;
+	repro?: string;
+}
+
 /** A two-commit repo: base has the bug, the fix branch has the fix and a repro script. */
-async function makeRepo(options: { stats: string; repro?: string }): Promise<{ dir: string; base: string; branch: string }> {
+async function makeRepo(options: RepoOptions & { stats: string }): Promise<{ dir: string; base: string; branch: string }> {
 	const dir = await mkdtemp(join(tmpdir(), "issuepilot-repro-"));
 	tempDirs.push(dir);
 	const git = (...args: string[]) => exec("git", args, { cwd: dir });
@@ -51,18 +58,28 @@ async function makeRepo(options: { stats: string; repro?: string }): Promise<{ d
 	await writeFile(join(dir, "src", "stats.js"), options.stats);
 	if (options.repro !== undefined) {
 		await mkdir(join(dir, ".issuepilot"), { recursive: true });
-		await writeFile(join(dir, ".issuepilot", "repro.cjs"), options.repro);
+		await writeFile(join(dir, ".issuepilot", options.reproName ?? "repro.cjs"), options.repro);
 	}
 	await git("add", "--all");
 	await git("commit", "--message", "fix");
 	return { dir, base, branch: "issuepilot/issue-1" };
 }
 
-describe("reproduction verification", () => {
-	it("accepts a repro that fails at base and passes on the fix, restoring the branch", async () => {
-		const { dir, base, branch } = await makeRepo({ stats: FIXED_STATS, repro: REPRO_CJS });
+/** Snapshot pair plus cleanup for one verification run. */
+async function withTrees<T>(repo: { dir: string; base: string }, work: (trees: { fixTree: string; baseTree: string }) => Promise<T>): Promise<T> {
+	const trees = await createEvidenceTrees(repo.dir, repo.base);
+	try {
+		return await work(trees);
+	} finally {
+		await disposeEvidenceTrees(repo.dir, trees.root);
+	}
+}
 
-		const result = await verifyReproduction({ worktree: dir, base, branch });
+describe("reproduction verification", () => {
+	it("accepts a repro that fails at base and passes on the fix", async () => {
+		const repo = await makeRepo({ stats: FIXED_STATS, repro: REPRO_CJS });
+
+		const result = await withTrees(repo, (trees) => verifyReproduction(trees));
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -70,59 +87,56 @@ describe("reproduction verification", () => {
 			expect(result.evidence.baseRun).toContain("exit 1");
 			expect(result.evidence.fixRun).toContain("exit 0");
 		}
-		const head = (await exec("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dir })).stdout.trim();
-		expect(head).toBe(branch);
 	});
 
 	it("rejects a repro that also passes against the base commit", async () => {
-		const { dir, base, branch } = await makeRepo({ stats: FIXED_STATS, repro: "process.exit(0);\n" });
+		const repo = await makeRepo({ stats: FIXED_STATS, repro: "process.exit(0);\n" });
 
-		const result = await verifyReproduction({ worktree: dir, base, branch });
+		const result = await withTrees(repo, (trees) => verifyReproduction(trees));
 
 		expect(result).toEqual({ ok: false, reason: "repro script passed against the base commit — it does not reproduce the reported bug" });
 	});
 
 	it("rejects a repro that fails on the fixed code", async () => {
-		const { dir, base, branch } = await makeRepo({ stats: FIXED_STATS, repro: "process.exit(1);\n" });
+		const repo = await makeRepo({ stats: FIXED_STATS, repro: "process.exit(1);\n" });
 
-		const result = await verifyReproduction({ worktree: dir, base, branch });
+		const result = await withTrees(repo, (trees) => verifyReproduction(trees));
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.reason).toContain("failed on the fixed code");
 	});
 
 	it("rejects when no repro script was committed", async () => {
-		const { dir, base, branch } = await makeRepo({ stats: FIXED_STATS });
+		const repo = await makeRepo({ stats: FIXED_STATS });
 
-		const result = await verifyReproduction({ worktree: dir, base, branch });
+		const result = await withTrees(repo, (trees) => verifyReproduction(trees));
 
 		expect(result).toEqual({ ok: false, reason: "no .issuepilot/repro.* script was committed with the fix" });
 	});
 
 	it("rejects unsupported script types", async () => {
-		const { dir, base, branch } = await makeRepo({ stats: FIXED_STATS, repro: "not executable" });
-		await rm(join(dir, ".issuepilot", "repro.cjs"));
-		await writeFile(join(dir, ".issuepilot", "repro.txt"), "not executable");
-		await exec("git", ["add", "--all"], { cwd: dir });
-		await exec("git", ["commit", "--amend", "--no-edit"], { cwd: dir });
+		const repo = await makeRepo({ stats: FIXED_STATS, reproName: "repro.txt", repro: "not executable" });
 
-		const result = await verifyReproduction({ worktree: dir, base, branch });
+		const result = await withTrees(repo, (trees) => verifyReproduction(trees));
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.reason).toContain("unsupported repro script type");
 	});
 
-	it("routes the repro script through an injected runner (container mode)", async () => {
-		const { dir, base, branch } = await makeRepo({ stats: FIXED_STATS, repro: REPRO_CJS });
-		const runs: Array<{ command: string[]; timeoutMs: number }> = [];
-		const run = async (command: string[], timeoutMs: number) => {
-			runs.push({ command, timeoutMs });
-			// Simulate the container executing the script: fail like the base, pass like the fix.
-			const isBase = runs.length === 2;
-			return { code: isBase ? 1 : 0, output: isBase ? "repro failed" : "repro passed" };
-		};
+	it("runs both snapshots through an injected runner (container mode)", async () => {
+		const repo = await makeRepo({ stats: FIXED_STATS, repro: REPRO_CJS });
+		const runs: Array<{ dir: string; command: string[]; timeoutMs: number }> = [];
 
-		const result = await verifyReproduction({ worktree: dir, base, branch, run });
+		const result = await withTrees(repo, (trees) =>
+			verifyReproduction({
+				...trees,
+				runFor: (dir) => async (command, timeoutMs) => {
+					runs.push({ dir, command, timeoutMs });
+					const isBase = dir === trees.baseTree;
+					return { code: isBase ? 1 : 0, output: isBase ? "repro failed" : "repro passed" };
+				},
+			}),
+		);
 
 		expect(result.ok).toBe(true);
 		if (result.ok) {
@@ -130,11 +144,10 @@ describe("reproduction verification", () => {
 			expect(result.evidence.fixRun).toBe("exit 0\nrepro passed");
 			expect(result.evidence.baseRun).toBe("exit 1\nrepro failed");
 		}
-		// Both runs carry the interpreter command plus the wall-clock cap.
-		expect(runs.map((entry) => entry.command)).toEqual([
-			["node", ".issuepilot/repro.cjs"],
-			["node", ".issuepilot/repro.cjs"],
-		]);
+		expect(runs).toHaveLength(2);
+		expect(runs[0]?.dir).toContain("fix");
+		expect(runs[1]?.dir).toContain("base");
+		expect(runs.every((entry) => entry.command[0] === "node")).toBe(true);
 		expect(runs.every((entry) => entry.timeoutMs > 0)).toBe(true);
 	});
 });

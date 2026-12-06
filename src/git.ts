@@ -7,7 +7,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { chmod, copyFile, lstat, mkdir, readlink, rm, symlink } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readlink, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -242,6 +242,46 @@ export async function applyAgentChanges(options: {
 	const changes = await changedPaths(options.sourceWorktree, options.base);
 	const untracked = await untrackedPaths(options.sourceWorktree);
 	await copyWorkingTreeChanges(options.sourceWorktree, options.targetWorktree, changes, untracked);
+}
+
+/** Two disposable snapshots (fix and base) used for evidence reruns. */
+export interface EvidenceTrees {
+	/** Parent directory mounted into the verification container. */
+	root: string;
+	/** Fix commit snapshot. */
+	fixTree: string;
+	/** Base commit snapshot. */
+	baseTree: string;
+}
+
+/**
+ * Create disposable plain snapshots of the fix and base commits. Each is a
+ * `git worktree`, but its `.git` file is removed before anything untrusted
+ * runs: a repro/suite script can then write files in the snapshot without
+ * reaching the trusted repository's metadata, and side effects cannot break a
+ * later checkout. The snapshots live outside the trusted worktree's mount.
+ */
+export async function createEvidenceTrees(repoDir: string, base: string): Promise<EvidenceTrees> {
+	await sanitizeGitConfig(repoDir);
+	const root = await mkdtemp(join(tmpdir(), "issuepilot-evidence-"));
+	const fixTree = join(root, "fix");
+	const baseTree = join(root, "base");
+	try {
+		await run(["worktree", "add", "--detach", fixTree, "HEAD"], { cwd: repoDir, token: undefined });
+		await run(["worktree", "add", "--detach", baseTree, base], { cwd: repoDir, token: undefined });
+	} catch (error) {
+		await rm(root, { recursive: true, force: true });
+		await run(["worktree", "prune"], { cwd: repoDir, token: undefined }).catch(() => undefined);
+		throw error;
+	}
+	await rm(join(fixTree, ".git"), { force: true });
+	await rm(join(baseTree, ".git"), { force: true });
+	return { root, fixTree, baseTree };
+}
+
+export async function disposeEvidenceTrees(repoDir: string, root: string): Promise<void> {
+	await rm(root, { recursive: true, force: true }).catch(() => undefined);
+	await run(["worktree", "prune"], { cwd: repoDir, token: undefined }).catch(() => undefined);
 }
 
 /**

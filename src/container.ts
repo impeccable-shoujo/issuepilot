@@ -38,6 +38,8 @@ export interface ContainerTermination {
 }
 
 export interface ContainerRunOptions {
+	/** Absolute container working directory (defaults to the /work mount). */
+	cwd?: string;
 	/** Wall-clock cap; the child is killed and the exit code is 124 when hit. */
 	timeoutMs?: number;
 	/** Text piped into the command's stdin (closed after writing). */
@@ -97,8 +99,14 @@ export function dockerExecArgs(containerId: string, command: string, env: NodeJS
  * exactly as given, so this builder is only used for worker-controlled argv.
  * `interactive` attaches the caller's stdin (-i) so stdin-piped writes land.
  */
-export function dockerArgvExecArgs(containerId: string, command: string[], env: NodeJS.ProcessEnv | undefined, interactive = false): string[] {
-	const args = ["exec", ...(interactive ? ["-i"] : []), "--workdir", WORK_MOUNT];
+export function dockerArgvExecArgs(
+	containerId: string,
+	command: string[],
+	env: NodeJS.ProcessEnv | undefined,
+	interactive = false,
+	cwd = WORK_MOUNT,
+): string[] {
+	const args = ["exec", ...(interactive ? ["-i"] : []), "--workdir", cwd];
 	for (const [key, value] of Object.entries(agentSafeEnv(env ?? {}))) {
 		if (value !== "") args.push("-e", `${key}=${value}`);
 	}
@@ -182,7 +190,7 @@ export function createContainerRun(containerId: string, spawnFn: SpawnFn = spawn
 			}
 			const maxBytes = options.maxBytes ?? DEFAULT_RUN_MAX_BYTES;
 			const interactive = options.input !== undefined;
-			const child = spawnFn("docker", dockerArgvExecArgs(containerId, command, undefined, interactive), {
+			const child = spawnFn("docker", dockerArgvExecArgs(containerId, command, undefined, interactive, options.cwd), {
 				stdio: interactive ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
 			});
 			const kill = () => {

@@ -45,10 +45,10 @@ export function hostCommandRunner(cwd: string): CommandRunner {
 		});
 }
 
-/** Container adapter: raw argv through `docker exec` at the `/work` mount. */
-export function containerCommandRunner(run: ContainerRun): CommandRunner {
+/** Container adapter: raw argv through `docker exec`, optionally in a subdirectory of `/work`. */
+export function containerCommandRunner(run: ContainerRun, cwd?: string): CommandRunner {
 	return async (command, timeoutMs) => {
-		const result: ContainerRunResult = await run(command, { timeoutMs, maxBytes: 8 * 1024 * 1024 });
+		const result: ContainerRunResult = await run(command, { timeoutMs, maxBytes: 8 * 1024 * 1024, cwd });
 		const combined = `${result.stdout.toString("utf8")}\n${result.stderr}`.trim();
 		return { code: result.exitCode, output: formatCommandOutput(combined, result.timedOut === true, 1500, timeoutMs) };
 	};

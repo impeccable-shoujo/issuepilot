@@ -12,7 +12,6 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type CommandRunner, type CommandRunResult, formatCommandOutput } from "./command-run.ts";
 import { agentSafeEnv } from "./config.ts";
-import { addedFiles, checkoutBranch, checkoutCommit } from "./git.ts";
 import type { SuiteEvidence } from "./runs.ts";
 
 export type SuiteVerification =
@@ -97,29 +96,34 @@ function summarizeRun(run: CommandRunResult): string {
 }
 
 /**
- * Verify the test suite for a committed fix. The worktree must be clean and on
- * the fix branch; on return it is on the fix branch again regardless of the
- * verdict. Fails closed: a suite that fails on the fix without a base-commit
- * comparison (no test script at base) also rejects the PR. The runner decides
- * where the untrusted suite executes: the host worktree by default, or the
- * run's container when one is active.
+ * Verify the test suite for a committed fix. The fix snapshot is run first; on
+ * failure the base snapshot is compared. A suite that fails on the fix without
+ * a base-commit comparison (no test script at base) also rejects the PR. Both
+ * trees carry no `.git`, so suite side effects stay in the disposable snapshot.
+ * The runner factory decides where the untrusted suite executes: the host
+ * worktree by default, or the run's verification container.
  */
 export async function verifySuite(options: {
-	worktree: string;
-	base: string;
-	branch: string;
+	/** Snapshot of the fix commit. */
+	fixTree: string;
+	/** Snapshot of the base commit. */
+	baseTree: string;
 	timeoutMs: number;
-	run?: CommandRunner;
+	/** Runner factory; the worker routes it into the verification container. */
+	runFor?: (dir: string) => CommandRunner;
+	/** Files added by the fix relative to base, used when no suite is detected. */
+	addedFiles?: string[];
 }): Promise<SuiteVerification> {
-	const { worktree, base, branch, timeoutMs } = options;
+	const { fixTree, baseTree, timeoutMs } = options;
+	const runFor = options.runFor ?? ((dir: string) => hostSuiteRunner(dir));
 	let suite: SuiteCommand | undefined;
 	try {
-		suite = await detectSuite(worktree);
+		suite = await detectSuite(fixTree);
 	} catch (error) {
 		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
 	}
 	if (!suite) {
-		const added = (await addedFiles(worktree, base)).filter(looksLikeTest);
+		const added = (options.addedFiles ?? []).filter(looksLikeTest);
 		if (added.length > 0) {
 			return {
 				ok: false,
@@ -128,9 +132,9 @@ export async function verifySuite(options: {
 		}
 		return { ok: true, evidence: undefined };
 	}
-	const runSuite: CommandRunner = options.run ?? hostSuiteRunner(worktree);
+	const runFix = runFor(fixTree);
 
-	const fixRun = await runSuite(suite.argv, timeoutMs);
+	const fixRun = await runFix(suite.argv, timeoutMs);
 	if (fixRun.code === 0) {
 		return {
 			ok: true,
@@ -138,22 +142,16 @@ export async function verifySuite(options: {
 		};
 	}
 
-	// The suite fails on the fix. Compare against the base commit: already red
+	// The suite fails on the fix. Compare against the base snapshot: already red
 	// there means pre-existing; green there means the fix broke it.
-	await checkoutCommit(worktree, base);
-	let baseRun: CommandRunResult | undefined;
-	try {
-		if (await detectSuite(worktree)) baseRun = await runSuite(suite.argv, timeoutMs);
-	} finally {
-		await checkoutBranch(worktree, branch);
-	}
-
-	if (!baseRun) {
+	const baseSuite = await detectSuite(baseTree);
+	if (!baseSuite) {
 		return {
 			ok: false,
 			reason: `test suite fails on the fixed code (exit ${fixRun.code}) and the base commit has no test script to compare against\n${fixRun.output}`,
 		};
 	}
+	const baseRun = await runFor(baseTree)(suite.argv, timeoutMs);
 	if (baseRun.code === 0) {
 		return {
 			ok: false,

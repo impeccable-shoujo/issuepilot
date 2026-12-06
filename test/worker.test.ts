@@ -34,7 +34,7 @@ function makeDeps(options: {
 	issue?: Record<string, unknown>;
 	rates?: TokenRates | undefined;
 	repro?: { ok: true; evidence: { script: string; baseRun: string; fixRun: string } } | { ok: false; reason: string };
-	suite?: SuiteVerification | ((options: { worktree: string; base: string; branch: string; timeoutMs: number }) => SuiteVerification);
+	suite?: SuiteVerification | ((options: { fixTree: string; baseTree: string; timeoutMs: number }) => SuiteVerification);
 }) {
 	const calls: {
 		git: string[];
@@ -47,6 +47,7 @@ function makeDeps(options: {
 		sessionOptions: Array<{ containerRuntime?: unknown }>;
 		reproRunners: unknown[];
 		trusted: string[];
+		evidence: string[];
 	} = {
 		git: [],
 		comments: [],
@@ -58,6 +59,7 @@ function makeDeps(options: {
 		sessionOptions: [],
 		reproRunners: [],
 		trusted: [],
+		evidence: [],
 	};
 	const deps: WorkerDeps = {
 		createGithubClient: (_repo, token) => {
@@ -106,9 +108,18 @@ function makeDeps(options: {
 			applyAgentChanges: async (applyOptions) => {
 				calls.trusted.push(`apply ${applyOptions.sourceWorktree} ${applyOptions.targetWorktree}`);
 			},
+			addedFiles: async () => [],
+			createEvidenceTrees: async () => {
+				calls.evidence.push("create");
+				const root = join(tempRoot, "evidence");
+				return { root, fixTree: join(root, "fix"), baseTree: join(root, "base") };
+			},
+			disposeEvidenceTrees: async () => {
+				calls.evidence.push("dispose");
+			},
 		},
 		verifyReproduction: async (reproOptions) => {
-			calls.reproRunners.push(reproOptions.run);
+			calls.reproRunners.push(reproOptions.runFor);
 			return (
 				options.repro ?? {
 					ok: true,
@@ -117,7 +128,7 @@ function makeDeps(options: {
 			);
 		},
 		verifySuite: async (suiteOptions) => {
-			calls.suites.push(`${suiteOptions.base} ${suiteOptions.timeoutMs}`);
+			calls.suites.push(`${suiteOptions.fixTree} ${suiteOptions.baseTree} ${suiteOptions.timeoutMs}`);
 			const suite = options.suite;
 			if (typeof suite === "function") return suite(suiteOptions);
 			return (
@@ -221,8 +232,8 @@ describe("worker pipeline", () => {
 		expect(result.record.failureCategory).toBeUndefined();
 		expect(result.record.baseCommit).toBe("base-sha");
 		expect(result.record.reproEvidence).toEqual({ script: ".issuepilot/repro.cjs", baseRun: "exit 1", fixRun: "exit 0" });
-		// Without a container, evidence reruns execute on the host.
-		expect(calls.reproRunners[0]).toBeUndefined();
+		// Without a container, the factory falls back to host runners.
+		expect(typeof calls.reproRunners[0]).toBe("function");
 		expect(result.prUrl).toBe("https://github.com/owner/repo/pull/7");
 		expect(result.record.costUsd).toBeCloseTo(0.1);
 		expect(calls.git.some((entry) => entry.startsWith("commit #42"))).toBe(true);
@@ -324,13 +335,13 @@ describe("worker pipeline", () => {
 		expect(starts.length).toBe(2);
 		expect(starts[0]).toContain(`${workDir}/`);
 		expect(starts[0]).not.toContain("-trusted");
-		expect(starts[1]).toContain(`${workDir}/`);
-		expect(starts[1]).toContain("-trusted");
+		expect(starts[1]).toContain(join(tempRoot, "evidence"));
 		// The session must receive the container-backed tool runtime.
 		expect(calls.sessionOptions[0]?.containerRuntime).toBeDefined();
 		// Evidence reruns (untrusted code) route into the container too.
 		expect(calls.reproRunners[0]).toBeDefined();
 		expect(calls.containers.filter((entry) => entry === "stop").length).toBe(2);
+		expect(calls.evidence).toEqual(["create", "dispose"]);
 	});
 
 	it("delivers from a trusted clone seeded with only the agent's file changes", async () => {
