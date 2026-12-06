@@ -90,6 +90,16 @@ export async function checkoutBranch(dir: string, branch: string): Promise<void>
 }
 
 /** Stage everything and report changes relative to the base commit (covers agent-made commits). */
+/** Files added on HEAD relative to `base`, used to detect unrun new tests. */
+export async function addedFiles(dir: string, base: string): Promise<string[]> {
+	const output = await run(["diff", "--name-status", base, "HEAD"], { cwd: dir, token: undefined });
+	return output
+		.split("\n")
+		.filter((line) => line.startsWith("A\t"))
+		.map((line) => line.slice(2).trim())
+		.filter((path) => path.length > 0);
+}
+
 export async function collectChanges(dir: string, base: string): Promise<GitChange> {
 	await run(["add", "--all"], { cwd: dir, token: undefined });
 	const stat = await run(["diff", base, "--stat"], { cwd: dir, token: undefined });

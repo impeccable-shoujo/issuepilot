@@ -29,6 +29,14 @@ const DEFAULT_RUN_TIMEOUT_MS = 60_000;
 /** Child-process surface used by the executor; injectable for tests. */
 export type SpawnFn = typeof spawn;
 
+/** Hooks the owner adds so a killed `docker exec` cannot leave work running in the container. */
+export interface ContainerTermination {
+	/** Called when the docker CLI child is killed; the owner force-removes the container. */
+	onTerminate?: () => void;
+	/** True once terminated: later commands must be refused instead of mutating the worktree. */
+	isInvalid?: () => boolean;
+}
+
 export interface ContainerRunOptions {
 	/** Wall-clock cap; the child is killed and the exit code is 124 when hit. */
 	timeoutMs?: number;
@@ -108,22 +116,35 @@ function dockerCapture(args: string[]): Promise<string> {
 }
 
 /** Build the BashOperations executor for one running container. */
-export function createContainerExec(containerId: string, spawnFn: SpawnFn = spawn): BashOperations["exec"] {
+export function createContainerExec(
+	containerId: string,
+	spawnFn: SpawnFn = spawn,
+	termination?: ContainerTermination,
+): BashOperations["exec"] {
 	return (command, _cwd, options) =>
 		new Promise((resolve, reject) => {
+			if (termination?.isInvalid?.()) {
+				reject(new Error("container was terminated after a previous timeout"));
+				return;
+			}
 			const child = spawnFn("docker", dockerExecArgs(containerId, command, options.env), { stdio: ["ignore", "pipe", "pipe"] });
+			const kill = () => {
+				child.kill();
+				termination?.onTerminate?.();
+			};
 			let settled = false;
 			let timedOut = false;
 			const done = (exitCode: number | null) => {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
+				if (options.signal) options.signal.removeEventListener("abort", kill);
 				resolve({ exitCode });
 			};
 			// A hung container command must not eat the worker's wall clock.
 			const timer = setTimeout(() => {
 				timedOut = true;
-				child.kill();
+				kill();
 			}, options.timeout ?? MAX_EXEC_MS);
 			child.stdout?.on("data", (data: Buffer) => options.onData(data));
 			child.stderr?.on("data", (data: Buffer) => options.onData(data));
@@ -131,6 +152,7 @@ export function createContainerExec(containerId: string, spawnFn: SpawnFn = spaw
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
+				if (options.signal) options.signal.removeEventListener("abort", kill);
 				reject(error);
 			});
 			child.on("close", (code) => {
@@ -141,20 +163,32 @@ export function createContainerExec(containerId: string, spawnFn: SpawnFn = spaw
 				done(timedOut || code === null ? 143 : code);
 			});
 			if (options.signal) {
-				options.signal.addEventListener("abort", () => child.kill(), { once: true });
+				options.signal.addEventListener("abort", kill, { once: true });
 			}
 		});
 }
 
 /** Build the captured argv runner for one running container. */
-export function createContainerRun(containerId: string, spawnFn: SpawnFn = spawn): ContainerRun {
+export function createContainerRun(containerId: string, spawnFn: SpawnFn = spawn, termination?: ContainerTermination): ContainerRun {
 	return (command, options = {}) =>
 		new Promise<ContainerRunResult>((resolve, reject) => {
+			if (termination?.isInvalid?.()) {
+				resolve({
+					exitCode: 124,
+					stdout: Buffer.alloc(0),
+					stderr: "container was terminated after a previous timeout",
+				});
+				return;
+			}
 			const maxBytes = options.maxBytes ?? DEFAULT_RUN_MAX_BYTES;
 			const interactive = options.input !== undefined;
 			const child = spawnFn("docker", dockerArgvExecArgs(containerId, command, undefined, interactive), {
 				stdio: interactive ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
 			});
+			const kill = () => {
+				child.kill();
+				termination?.onTerminate?.();
+			};
 			let settled = false;
 			let timedOut = false;
 			let truncated = false;
@@ -177,12 +211,12 @@ export function createContainerRun(containerId: string, spawnFn: SpawnFn = spawn
 			};
 			const timer = setTimeout(() => {
 				timedOut = true;
-				child.kill();
+				kill();
 			}, options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS);
 			if (options.signal) {
 				abortListener = () => {
 					timedOut = false;
-					child.kill();
+					kill();
 				};
 				options.signal.addEventListener("abort", abortListener, { once: true });
 			}
@@ -235,7 +269,17 @@ export async function startContainer(options: {
 	const spawnFn = options.spawnFn;
 	const containerId = await capture(dockerRunArgs(options.image, options.name, options.worktree));
 	if (!containerId) throw new Error(`docker run produced no container id for ${options.image}`);
-	const run = createContainerRun(containerId, spawnFn);
+	let terminated = false;
+	const terminate = () => {
+		if (terminated) return;
+		terminated = true;
+		// Killing `docker exec` leaves the exec process running inside the
+		// container with the worktree mounted. Force-remove the container so
+		// no orphan keeps writing after the worker moved on.
+		void capture(["rm", "-f", options.name]).catch(() => undefined);
+	};
+	const termination: ContainerTermination = { onTerminate: terminate, isInvalid: () => terminated };
+	const run = createContainerRun(containerId, spawnFn, termination);
 	try {
 		await capture(["exec", containerId, "sh", "-c", "git config --global --add safe.directory /work"]);
 	} catch {
@@ -250,10 +294,11 @@ export async function startContainer(options: {
 	}
 	return {
 		containerId,
-		exec: createContainerExec(containerId, spawnFn),
+		exec: createContainerExec(containerId, spawnFn, termination),
 		run,
 		searchTool,
 		stop: async () => {
+			terminated = true;
 			await capture(["rm", "-f", options.name]).catch(() => undefined);
 		},
 	};

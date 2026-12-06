@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { verifySuite } from "../src/suite.ts";
+import { detectSuite, parseTestCommand, verifySuite } from "../src/suite.ts";
 
 const exec = promisify(execFile);
 
@@ -53,6 +53,41 @@ async function makeRepo(options: RepoOptions): Promise<{ dir: string; base: stri
 }
 
 const TIMEOUT_MS = 60_000;
+
+describe("suite detection", () => {
+	it("detects pytest configuration and a Makefile test target", async () => {
+		const pythonDir = await mkdtemp(join(tmpdir(), "issuepilot-suite-py-"));
+		tempDirs.push(pythonDir);
+		await writeFile(join(pythonDir, "pyproject.toml"), "[tool.pytest.ini_options]\n");
+		expect(await detectSuite(pythonDir)).toEqual({ argv: ["python", "-m", "pytest", "-q"], label: "python -m pytest -q" });
+
+		const makeDir = await mkdtemp(join(tmpdir(), "issuepilot-suite-make-"));
+		tempDirs.push(makeDir);
+		await writeFile(join(makeDir, "Makefile"), "all:\n\techo ok\n\ntest:\n\tpytest\n");
+		expect(await detectSuite(makeDir)).toEqual({ argv: ["make", "test"], label: "make test" });
+	});
+
+	it("parses an explicit command and rejects shell metacharacters", () => {
+		expect(parseTestCommand("  python -m pytest -q  ")).toEqual({
+			argv: ["python", "-m", "pytest", "-q"],
+			label: "python -m pytest -q",
+		});
+		expect(parseTestCommand(undefined)).toBeUndefined();
+		expect(() => parseTestCommand("pytest -q; rm -rf /")).toThrow(/shell metacharacters/);
+	});
+
+	it("prefers the explicit override over a package.json test script", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "issuepilot-suite-override-"));
+		tempDirs.push(dir);
+		await writeFile(join(dir, "package.json"), PACKAGE_JSON);
+		process.env.ISSUEPILOT_TEST_COMMAND = "pytest -q";
+		try {
+			expect(await detectSuite(dir)).toEqual({ argv: ["pytest", "-q"], label: "pytest -q" });
+		} finally {
+			delete process.env.ISSUEPILOT_TEST_COMMAND;
+		}
+	});
+});
 
 describe("suite verification", () => {
 	it("records a passing suite and restores the branch", async () => {
@@ -145,5 +180,49 @@ describe("suite verification", () => {
 		// Every suite invocation went through the injected runner as raw argv;
 		// a passing fix run short-circuits before the base comparison.
 		expect(runs).toEqual([{ command: ["npm", "test"], timeoutMs: TIMEOUT_MS }]);
+	});
+
+	it("runs the explicit override through the injected runner", async () => {
+		const { dir, base, branch } = await makeRepo({ fixRunner: "process.exit(0);\n" });
+		const runs: string[][] = [];
+		process.env.ISSUEPILOT_TEST_COMMAND = "python -m pytest -q";
+		try {
+			const result = await verifySuite({
+				worktree: dir,
+				base,
+				branch,
+				timeoutMs: TIMEOUT_MS,
+				run: async (command) => {
+					runs.push(command);
+					return { code: 0, output: "" };
+				},
+			});
+			expect(runs).toEqual([["python", "-m", "pytest", "-q"]]);
+			expect(result.ok && result.evidence?.command).toBe("python -m pytest -q");
+		} finally {
+			delete process.env.ISSUEPILOT_TEST_COMMAND;
+		}
+	});
+
+	it("fails closed when a fix adds test files without a detectable suite", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "issuepilot-suite-added-"));
+		tempDirs.push(dir);
+		const git = (...args: string[]) => exec("git", args, { cwd: dir });
+		await git("init");
+		await git("config", "user.email", "test@example.com");
+		await git("config", "user.name", "test");
+		await writeFile(join(dir, "README.md"), "fixture\n");
+		await git("add", "--all");
+		await git("commit", "--message", "base");
+		const base = (await exec("git", ["rev-parse", "HEAD"], { cwd: dir })).stdout.trim();
+		await git("checkout", "-b", "issuepilot/issue-1");
+		await writeFile(join(dir, "test_example.py"), "def test_example(): pass\n");
+		await git("add", "--all");
+		await git("commit", "--message", "fix");
+
+		const result = await verifySuite({ worktree: dir, base, branch: "issuepilot/issue-1", timeoutMs: TIMEOUT_MS });
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.reason).toContain("ISSUEPILOT_TEST_COMMAND");
 	});
 });

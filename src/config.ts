@@ -41,8 +41,8 @@ export interface RunConfig {
 }
 
 export const DEFAULT_BUDGET_USD = 0.5;
-export const DEFAULT_BUDGET_TOKENS = 100_000;
-export const DEFAULT_TIMEOUT_MINUTES = 30;
+export const DEFAULT_BUDGET_TOKENS = 500_000;
+export const DEFAULT_TIMEOUT_MINUTES = 60;
 export const DEFAULT_SUITE_TIMEOUT_MINUTES = 10;
 
 function envNumber(value: string | undefined, fallback: number): number {
@@ -126,6 +126,10 @@ export interface ServeConfig {
 	secret: string;
 	/** Issue label that triggers a fix run. */
 	triggerLabel: string;
+	/** Docker image for per-run isolation; required so untrusted code never runs on the host. */
+	execImage: string;
+	/** Repositories allowed to trigger a run; undefined means no restriction. */
+	allowedRepos: readonly string[] | undefined;
 }
 
 /**
@@ -142,12 +146,24 @@ export function loadDotEnv(path = ".env"): void {
 }
 
 /** Resolve the effective `serve` config. CLI flags override environment variables. */
-export function resolveServeConfig(options: { port?: number; label?: string } = {}): ServeConfig | { error: string } {
+export function resolveServeConfig(
+	options: { port?: number; label?: string; execImage?: string } = {},
+): ServeConfig | { error: string } {
 	const secret = process.env.ISSUEPILOT_WEBHOOK_SECRET?.trim();
 	if (!secret) {
 		return { error: "ISSUEPILOT_WEBHOOK_SECRET is required for `serve`: webhook deliveries are HMAC-verified against it" };
 	}
+	const execImage = (options.execImage ?? process.env.ISSUEPILOT_EXEC_IMAGE)?.trim();
+	if (!execImage) {
+		return { error: "ISSUEPILOT_EXEC_IMAGE is required for `serve`: every run must execute in a container, never on the worker host" };
+	}
 	const port = options.port ?? envNumber(process.env.ISSUEPILOT_WEBHOOK_PORT, 8080);
 	const triggerLabel = options.label ?? process.env.ISSUEPILOT_TRIGGER_LABEL ?? "issuepilot";
-	return { port, secret, triggerLabel };
+	const rawRepos = process.env.ISSUEPILOT_ALLOWED_REPOS?.split(",")
+		.map((repo) => repo.trim())
+		.filter((repo) => repo.length > 0);
+	if (rawRepos?.some((repo) => !/^[\w.-]+\/[\w.-]+$/.test(repo))) {
+		return { error: "ISSUEPILOT_ALLOWED_REPOS must be a comma-separated list of owner/repo values" };
+	}
+	return { port, secret, triggerLabel, execImage, allowedRepos: rawRepos };
 }

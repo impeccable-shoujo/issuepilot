@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderReport, summarizeRuns } from "../src/eval.ts";
+import { filterRunRecords, parseSinceDate, renderReport, summarizeRuns } from "../src/eval.ts";
 import type { RunRecord } from "../src/runs.ts";
 
 function record(overrides: Partial<RunRecord>): RunRecord {
@@ -56,6 +56,21 @@ describe("summarizeRuns", () => {
 		expect(report.otherShare).toBeCloseTo(0.1);
 	});
 
+	it("normalizes legacy records before computing the failure mix", () => {
+		const report = summarizeRuns([
+			record({ id: "legacy", outcome: "Worker error: network down", failureCategory: "other" }),
+			record({ id: "legacy-2", outcome: "Worker error: No API key found for bailian", failureCategory: "other" }),
+			record({
+				id: "current",
+				outcome: "Worker error: network down",
+				failureCategory: "other",
+				schemaVersion: 1,
+			}),
+		]);
+		expect(report.analyzed).toBe(1);
+		expect(report.failureMix).toEqual({ other: 1 });
+	});
+
 	it("breaks stats down per model, most runs first", () => {
 		const report = summarizeRuns([
 			record({ id: "a", status: "pr_opened", failureCategory: undefined, model: "prov/m1" }),
@@ -70,6 +85,26 @@ describe("summarizeRuns", () => {
 		]);
 		expect(report.totalCostUsd).toBeCloseTo(0.4);
 		expect(report.avgCostUsd).toBeCloseTo(0.1);
+	});
+});
+
+describe("eval filters", () => {
+	it("parses a local-date lower bound and rejects malformed dates", () => {
+		expect(parseSinceDate("2026-12-01")).toBe(new Date(2026, 11, 1).getTime());
+		expect(parseSinceDate("2026-02-30")).toBeUndefined();
+		expect(parseSinceDate("12/01/2026")).toBeUndefined();
+	});
+
+	it("filters by repo, model, and start date", () => {
+		const records = [
+			record({ id: "old", repo: "a/b", model: "m1", phases: { startedAt: new Date(2026, 10, 30).getTime(), finishedAt: 1 } }),
+			record({ id: "new-m1", repo: "a/b", model: "m1", phases: { startedAt: new Date(2026, 11, 1).getTime(), finishedAt: 1 } }),
+			record({ id: "new-m2", repo: "a/b", model: "m2", phases: { startedAt: new Date(2026, 11, 2).getTime(), finishedAt: 1 } }),
+			record({ id: "other-repo", repo: "c/d", model: "m1", phases: { startedAt: new Date(2026, 11, 2).getTime(), finishedAt: 1 } }),
+		];
+		const since = parseSinceDate("2026-12-01");
+		expect(filterRunRecords(records, { since }).map((item) => item.id)).toEqual(["new-m1", "new-m2", "other-repo"]);
+		expect(filterRunRecords(records, { since, repo: "a/b", model: "m1" }).map((item) => item.id)).toEqual(["new-m1"]);
 	});
 });
 

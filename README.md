@@ -73,7 +73,9 @@ comments on the issue.
 Instead of one-shot runs, `serve` listens for GitHub webhooks and fixes
 issues automatically: label an issue and a run starts. It is a webhook
 receiver, not a full GitHub App — the webhook secret is the trust anchor, so
-only deliveries GitHub signed with your secret can trigger a run.
+only deliveries GitHub signed with your secret can trigger a run. `serve`
+refuses to start without `ISSUEPILOT_EXEC_IMAGE`: untrusted scripts must never
+execute on the webhook host.
 
 ```bash
 ISSUEPILOT_WEBHOOK_SECRET=... \
@@ -88,11 +90,15 @@ Point a repository webhook at `http://<host>:8080/webhook` (content type
 run: an `issues` event with action `labeled`, where the added label is the
 trigger label (`issuepilot` by default) and the issue is open. Runs go
 through a serial in-process queue — one fix at a time; a duplicate trigger
-for an issue that is already queued or running is ignored. Re-labeling an
-issue after a finished run is a legitimate rerun (the bot never labels issues
-itself, so there is no self-trigger loop). `GET /healthz` reports liveness
-and the currently active runs. On shutdown the server stops accepting
-deliveries and lets queued and in-flight runs finish.
+for an issue that is already queued or running is ignored. Every delivery must
+carry GitHub's `x-github-delivery` header: a repeated delivery ID is ignored
+even after its run finished (the last 1024 IDs are remembered). Set
+`ISSUEPILOT_ALLOWED_REPOS` to restrict which repositories may trigger a run
+when one secret is shared across several. Re-labeling an issue after a
+finished run is a legitimate rerun (the bot never labels issues itself, so
+there is no self-trigger loop). `GET /healthz` reports liveness and the
+currently active runs. On shutdown the server stops accepting deliveries and
+lets queued and in-flight runs finish.
 
 ### Configuration
 
@@ -107,18 +113,20 @@ placeholders stay unset.
 | `ISSUEPILOT_MODEL` | pi settings default | `provider/model-id`, e.g. `anthropic/claude-sonnet-4-5` |
 | `ISSUEPILOT_API_KEY` | pi stored auth | API key for the model's provider |
 | `ISSUEPILOT_BUDGET_USD` | `0.5` | Spend cap per run for models with catalog pricing; aborts the session when exceeded |
-| `ISSUEPILOT_BUDGET_TOKENS` | `100000` | Token cap per run when the model has no catalog pricing (worker-computed fallback; counts cached prompt reads too, so pi sessions that span many turns need headroom) |
-| `ISSUEPILOT_TIMEOUT_MINUTES` | `30` | Wall-clock cap per run |
+| `ISSUEPILOT_BUDGET_TOKENS` | `500000` | Token cap per run when the model has no catalog pricing (worker-computed fallback; counts cached prompt reads too, so multi-turn pi sessions need headroom) |
+| `ISSUEPILOT_TIMEOUT_MINUTES` | `60` | Wall-clock cap per run |
 | `ISSUEPILOT_SUITE_TIMEOUT_MINUTES` | `10` | Wall-clock cap for the worker's test-suite rerun before delivery |
+| `ISSUEPILOT_TEST_COMMAND` | auto-detected | Explicit whitespace-separated suite command (e.g. `python -m pytest -q`); shell metacharacters are rejected. Auto-detection covers `package.json` `test`, pytest configs, and a Makefile `test` target |
 | `ISSUEPILOT_COMMENT` | `1` (`0` disables) | Post progress comments to the issue |
 | `ISSUEPILOT_RUNS_DIR` | `runs` | Directory for run records |
 | `ISSUEPILOT_WORK_DIR` | `work` | Directory for task worktrees |
 | `ISSUEPILOT_CLEANUP_WORKTREES` | `1` (`0` keeps them) | Remove worktrees of successful and budget-aborted runs; failed runs always keep theirs for inspection |
 | `ISSUEPILOT_GIT_PROTOCOL` | `https` (`ssh` uses local keys) | Transport for clone and push |
-| `ISSUEPILOT_EXEC_IMAGE` | unset | Docker image for per-run full-session isolation: every agent tool (bash, read, edit, write, grep) and the repro/suite reruns execute inside a container with the worktree mounted; unset runs everything on the host |
+| `ISSUEPILOT_EXEC_IMAGE` | unset (`run`) / required (`serve`) | Docker image for per-run full-session isolation: every agent tool (bash, read, edit, write, grep) and the repro/suite reruns execute inside a container with the worktree mounted; unset runs everything on the host |
 | `ISSUEPILOT_WEBHOOK_SECRET` | unset (required for `serve`) | Shared secret webhook deliveries are HMAC-verified against; the trust anchor of the trigger |
 | `ISSUEPILOT_WEBHOOK_PORT` | `8080` | Port for `issuepilot serve` |
 | `ISSUEPILOT_TRIGGER_LABEL` | `issuepilot` | Issue label that triggers a run in `serve` |
+| `ISSUEPILOT_ALLOWED_REPOS` | unset (all) | Comma-separated `owner/repo` allowlist for `serve` deliveries |
 | `ISSUEPILOT_GITHUB_TOKEN` | `GITHUB_TOKEN` | Worker-held GitHub token for comments, push, and PR creation; scrubbed from the agent environment |
 
 CLI flags override the environment: `--model`, `--budget-usd`,
@@ -143,7 +151,10 @@ Two layers, strongest first:
   on as a second layer. Worker credentials — the API key, GitHub token, and
   webhook secret — never enter the container: the session stays in the worker
   process, and every `docker exec` environment is filtered before it reaches
-  argv.
+  argv. If a container command hits its timeout, the container is force-removed
+  (killing the exec process inside it) and later commands are refused — a
+  `docker exec` kill alone would leave the untrusted script writing to the
+  mounted worktree.
 
 2. **Whole-bot container** — run the entire bot in a container
    with no host access:
@@ -199,12 +210,16 @@ Aggregate run records into quality metrics — PR open rate, failure mix,
 spend, per-model breakdown:
 
 ```bash
-issuepilot eval [--repo owner/repo] [--model provider/model-id]
+issuepilot eval [--repo owner/repo] [--model provider/model-id] [--since YYYY-MM-DD]
 ```
 
 `infra_error` runs are excluded from the rates (worker plumbing failures say
 nothing about fix quality); an `other` share above 10% is flagged as a
-missing failure category.
+missing failure category. Records written before run records carried a
+`schemaVersion` are reclassified from canonical outcome prefixes on read
+(e.g. `Worker error:` → `infra_error`, `Budget exceeded` → `budget`), so old
+infrastructure failures no longer inflate the `other` share. `--since` keeps
+runs started on or after the given local date.
 
 ## Architecture
 

@@ -9,7 +9,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { type RunConfig, resolveConfig, type ServeConfig } from "./config.ts";
 import { TaskQueue } from "./queue.ts";
-import { decideWebhook, verifySignature } from "./webhook.ts";
+import { createDeliveryDeduper, decideWebhook, verifySignature } from "./webhook.ts";
 import { runIssue } from "./worker.ts";
 
 /** GitHub issue deliveries are far smaller; anything bigger is refused unread. */
@@ -63,7 +63,8 @@ export function createServeServer(serve: ServeConfig, deps: Partial<ServeDeps> =
 	// Resolve once when the listener starts. A run must never depend on
 	// process.env at execution time: earlier deliveries may have changed it,
 	// and every delivery needs the same worker-held credentials.
-	const baseConfig = resolveConfig({ repo: "", issue: 0 });
+	const baseConfig = resolveConfig({ repo: "", issue: 0, execImage: serve.execImage });
+	const rememberDelivery = createDeliveryDeduper();
 
 	const server = createServer((request, response) => {
 		handleRequest(request, response).catch((error: unknown) => {
@@ -92,10 +93,25 @@ export function createServeServer(serve: ServeConfig, deps: Partial<ServeDeps> =
 			respond(response, 401, { error: "invalid signature" });
 			return;
 		}
-		const decision = decideWebhook(headerValue(request.headers["x-github-event"]), raw, serve.triggerLabel);
+		const delivery = headerValue(request.headers["x-github-delivery"]);
+		if (!delivery) {
+			respond(response, 400, { error: "missing x-github-delivery header" });
+			return;
+		}
+		const decision = decideWebhook(
+			headerValue(request.headers["x-github-event"]),
+			raw,
+			serve.triggerLabel,
+			serve.allowedRepos,
+		);
 		if (decision.kind === "ignore") {
 			log(`ignored webhook delivery: ${decision.reason}`);
 			respond(response, 200, { status: "ignored", reason: decision.reason });
+			return;
+		}
+		if (!rememberDelivery(delivery)) {
+			log(`duplicate webhook delivery ${delivery} ignored`);
+			respond(response, 200, { status: "duplicate", delivery });
 			return;
 		}
 		const { repo, issue } = decision.trigger;

@@ -2,7 +2,14 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { makeRunId, type RunRecord, readRunRecords, writeRunRecord } from "../src/runs.ts";
+import {
+	makeRunId,
+	normalizeRunRecord,
+	RUN_SCHEMA_VERSION,
+	type RunRecord,
+	readRunRecords,
+	writeRunRecord,
+} from "../src/runs.ts";
 
 function sampleRecord(): RunRecord {
 	return {
@@ -28,7 +35,7 @@ describe("run records", () => {
 		const record = sampleRecord();
 		const path = await writeRunRecord(dir, record);
 		const written = JSON.parse(await readFile(path, "utf8")) as RunRecord;
-		expect(written).toEqual(record);
+		expect(written).toEqual({ ...record, schemaVersion: RUN_SCHEMA_VERSION });
 		expect(path.endsWith(`${record.id}.json`)).toBe(true);
 	});
 
@@ -48,6 +55,43 @@ describe("run records", () => {
 
 		const records = await readRunRecords(dir);
 		expect(records.map((record) => record.id).sort()).toEqual([first.id, second.id]);
+	});
+
+	it("reclassifies unversioned records from their canonical outcome prefix", () => {
+		const legacy = {
+			...sampleRecord(),
+			schemaVersion: undefined,
+			status: "failed" as const,
+			failureCategory: "other" as const,
+			outcome: "Worker error: network down",
+		};
+		expect(normalizeRunRecord(legacy)).toMatchObject({
+			failureCategory: "infra_error",
+			schemaVersion: RUN_SCHEMA_VERSION,
+		});
+		expect(
+			normalizeRunRecord({ ...legacy, outcome: "Budget exceeded (100000-token cap); task aborted." }),
+		).toMatchObject({ failureCategory: "budget" });
+		expect(
+			normalizeRunRecord({ ...legacy, outcome: "Reproduction evidence rejected: repro passed at base" }),
+		).toMatchObject({ failureCategory: "no_reproduction_evidence" });
+	});
+
+	it("keeps versioned records and deliberate categories unchanged", () => {
+		const versioned = {
+			...sampleRecord(),
+			status: "failed" as const,
+			schemaVersion: RUN_SCHEMA_VERSION,
+			failureCategory: "other" as const,
+		};
+		expect(normalizeRunRecord(versioned)).toBe(versioned);
+		const deliberate = {
+			...sampleRecord(),
+			status: "failed" as const,
+			schemaVersion: undefined,
+			failureCategory: "tests_failed" as const,
+		};
+		expect(normalizeRunRecord(deliberate)).toBe(deliberate);
 	});
 
 	it("returns an empty list for a missing runs directory", async () => {

@@ -8,7 +8,7 @@
  */
 
 import { loadDotEnv, parseIssueRef, resolveConfig, resolveServeConfig } from "./config.ts";
-import { renderReport, summarizeRuns } from "./eval.ts";
+import { filterRunRecords, parseSinceDate, renderReport, summarizeRuns } from "./eval.ts";
 import { readRunRecords } from "./runs.ts";
 import { startServe } from "./serve.ts";
 import { runIssue } from "./worker.ts";
@@ -22,9 +22,9 @@ interface RunFlags {
 }
 
 const USAGE = `Usage:
-  issuepilot run owner/repo#42 [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 30] [--exec-image image] [--no-comment]
-  issuepilot serve [--port 8080] [--label issuepilot]
-  issuepilot eval [--repo owner/repo] [--model provider/model-id]
+  issuepilot run owner/repo#42 [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 60] [--exec-image image] [--no-comment]
+  issuepilot serve [--port 8080] [--label issuepilot] [--exec-image image]
+  issuepilot eval [--repo owner/repo] [--model provider/model-id] [--since YYYY-MM-DD]
 
 Environment:
   ISSUEPILOT_MODEL            provider/model-id (overridden by --model)
@@ -32,9 +32,9 @@ Environment:
   ISSUEPILOT_MODELS_FILE      models.json overlay defining custom providers/models
   ISSUEPILOT_THINKING         reasoning effort: minimal | low | medium | high
   ISSUEPILOT_BUDGET_USD       spend cap per run for priced models (default 0.5)
-  ISSUEPILOT_BUDGET_TOKENS    token cap per run when the model has no pricing (default 100000)
+  ISSUEPILOT_BUDGET_TOKENS    token cap per run when the model has no pricing (default 500000)
   ISSUEPILOT_GITHUB_TOKEN     GitHub token for the worker (GITHUB_TOKEN also works; it is
-                              scrubbed from the agent environment either way)
+                              filtered from every agent tool environment)
   ISSUEPILOT_CLEANUP_WORKTREES  set to 0 to keep worktrees of successful and
                               budget-aborted runs (failed runs always keep theirs)
   ISSUEPILOT_TIMEOUT_MINUTES  wall-clock cap per run (default 30)
@@ -97,8 +97,8 @@ function parseRunFlags(argv: string[]): { ref: string; flags: RunFlags } | { err
 	return { ref: positional[0], flags };
 }
 
-function parseEvalFlags(argv: string[]): { repo?: string; model?: string } | { error: string } {
-	const flags: { repo?: string; model?: string } = {};
+function parseEvalFlags(argv: string[]): { repo?: string; model?: string; since?: number } | { error: string } {
+	const flags: { repo?: string; model?: string; since?: number } = {};
 	for (let index = 0; index < argv.length; index++) {
 		const arg = argv[index];
 		const value = argv[index + 1];
@@ -113,6 +113,13 @@ function parseEvalFlags(argv: string[]): { repo?: string; model?: string } | { e
 				flags.model = value;
 				index++;
 				break;
+			case "--since": {
+				const since = value ? parseSinceDate(value) : undefined;
+				if (since === undefined) return { error: "--since requires a valid YYYY-MM-DD date" };
+				flags.since = since;
+				index++;
+				break;
+			}
 			default:
 				if (arg.startsWith("--")) return { error: `unknown flag: ${arg}` };
 				return { error: `unexpected argument: ${arg}` };
@@ -121,8 +128,8 @@ function parseEvalFlags(argv: string[]): { repo?: string; model?: string } | { e
 	return flags;
 }
 
-function parseServeFlags(argv: string[]): { port?: number; label?: string } | { error: string } {
-	const flags: { port?: number; label?: string } = {};
+function parseServeFlags(argv: string[]): { port?: number; label?: string; execImage?: string } | { error: string } {
+	const flags: { port?: number; label?: string; execImage?: string } = {};
 	for (let index = 0; index < argv.length; index++) {
 		const arg = argv[index];
 		const value = argv[index + 1];
@@ -139,6 +146,11 @@ function parseServeFlags(argv: string[]): { port?: number; label?: string } | { 
 			case "--label":
 				if (!value) return { error: "--label requires a value" };
 				flags.label = value;
+				index++;
+				break;
+			case "--exec-image":
+				if (!value) return { error: "--exec-image requires a value" };
+				flags.execImage = value;
 				index++;
 				break;
 			default:
@@ -183,9 +195,7 @@ async function runEval(argv: string[]): Promise<number> {
 	}
 	const runsDir = process.env.ISSUEPILOT_RUNS_DIR ?? "runs";
 	const records = await readRunRecords(runsDir);
-	const filtered = records.filter(
-		(record) => (!parsed.repo || record.repo === parsed.repo) && (!parsed.model || record.model === parsed.model),
-	);
+	const filtered = filterRunRecords(records, parsed);
 	if (filtered.length === 0) {
 		console.error(`[issuepilot] no run records found in ${runsDir}`);
 		return 1;

@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { decideWebhook, verifySignature } from "../src/webhook.ts";
+import { createDeliveryDeduper, decideWebhook, verifySignature } from "../src/webhook.ts";
 
 const SECRET = "hook-secret";
 
@@ -43,6 +43,30 @@ describe("webhook signature verification", () => {
 	});
 });
 
+describe("delivery deduplication", () => {
+	it("accepts a new delivery ID once and rejects repeats", () => {
+		const remember = createDeliveryDeduper();
+		expect(remember("delivery-1")).toBe(true);
+		expect(remember("delivery-1")).toBe(false);
+		expect(remember("delivery-2")).toBe(true);
+	});
+
+	it("drops the oldest ID when the history limit is reached", () => {
+		const remember = createDeliveryDeduper(2);
+		expect(remember("a")).toBe(true);
+		expect(remember("b")).toBe(true);
+		expect(remember("c")).toBe(true);
+		expect(remember("b")).toBe(false);
+		expect(remember("a")).toBe(true);
+	});
+
+	it("rejects empty and oversized delivery IDs", () => {
+		const remember = createDeliveryDeduper();
+		expect(remember("")).toBe(false);
+		expect(remember("x".repeat(201))).toBe(false);
+	});
+});
+
 describe("webhook trigger decision", () => {
 	it("triggers on issues.labeled with the trigger label on an open issue", () => {
 		const decision = decideWebhook("issues", issuePayload(), "issuepilot");
@@ -64,6 +88,19 @@ describe("webhook trigger decision", () => {
 	it("ignores ping and malformed payloads", () => {
 		expect(decideWebhook("ping", issuePayload(), "issuepilot")).toMatchObject({ kind: "ignore", reason: "ping" });
 		expect(decideWebhook("issues", "not json", "issuepilot")).toMatchObject({ kind: "ignore" });
+	});
+
+	it("honours an allowlist of repositories", () => {
+		const body = issuePayload();
+		expect(decideWebhook("issues", body, "issuepilot", ["owner/repo", "other/repo"])).toEqual({
+			kind: "trigger",
+			trigger: { repo: "owner/repo", issue: 42 },
+		});
+		expect(decideWebhook("issues", body, "issuepilot", ["trusted/repo"])).toEqual({
+			kind: "ignore",
+			reason: "repository owner/repo is not allowed",
+		});
+		expect(decideWebhook("issues", body, "issuepilot", [])).toMatchObject({ kind: "trigger" });
 	});
 
 	it("ignores closed issues and missing or malformed repository info", () => {

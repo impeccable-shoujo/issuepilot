@@ -149,6 +149,24 @@ describe("createContainerRun", () => {
 		expect(result.timedOut).toBe(true);
 	});
 
+	it("notifies the owner on timeout and refuses commands after invalidation", async () => {
+		vi.useFakeTimers();
+		const { child, state } = fakeChild();
+		const onTerminate = vi.fn();
+		let invalid = false;
+		const run = createContainerRun("cid123", () => child, { onTerminate, isInvalid: () => invalid });
+		const promise = run(["hang"], { timeoutMs: 500 });
+		vi.advanceTimersByTime(501);
+		invalid = true;
+		child.emit("close", null);
+		expect((await promise).timedOut).toBe(true);
+		expect(state.killed).toBe(true);
+		expect(onTerminate).toHaveBeenCalledOnce();
+		const refused = await run(["later"]);
+		expect(refused.exitCode).toBe(124);
+		expect(refused.stderr).toContain("terminated");
+	});
+
 	it("stops collecting stdout past the byte cap and flags truncation", async () => {
 		const { child } = fakeChild();
 		const run = createContainerRun("cid123", () => child);
@@ -213,6 +231,20 @@ describe("createContainerExec", () => {
 		expect(result.exitCode).toBe(143);
 	});
 
+	it("notifies the owner when a timed-out exec child is killed", async () => {
+		vi.useFakeTimers();
+		const { child } = fakeChild();
+		const onTerminate = vi.fn();
+		const promise = createContainerExec("cid123", () => child, { onTerminate })("hang", "/work", {
+			onData: () => undefined,
+			timeout: 1000,
+		});
+		vi.advanceTimersByTime(1001);
+		child.emit("close", null);
+		await promise;
+		expect(onTerminate).toHaveBeenCalledOnce();
+	});
+
 	it("kills the child when the abort signal fires", async () => {
 		const { child, state } = fakeChild();
 		const controller = new AbortController();
@@ -248,6 +280,10 @@ describe("host untrusted-code runner", () => {
 });
 
 describe("startContainer (unit, fake docker capture)", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
 	it("starts, best-effort-fixes git trust, and stops by name", async () => {
 		const captures: string[][] = [];
 		const capture = async (args: string[]): Promise<string> => {
@@ -267,6 +303,33 @@ describe("startContainer (unit, fake docker capture)", () => {
 		expect(captures[1]?.join(" ")).toContain("safe.directory");
 		await container.stop();
 		expect(captures.at(-1)).toEqual(["rm", "-f", "issuepilot-run-1"]);
+	});
+
+	it("force-removes the container on timeout and refuses later commands", async () => {
+		vi.useFakeTimers();
+		const captures: string[][] = [];
+		const capture = async (args: string[]): Promise<string> => {
+			captures.push(args);
+			return args[0] === "run" ? "cid123" : "";
+		};
+		const { child } = fakeChild();
+		const container = await startContainer({
+			image: "node:24-slim",
+			name: "issuepilot-timeout",
+			worktree: "/worktree",
+			capture,
+			spawnFn: () => child,
+		});
+		const promise = container.run(["hang"], { timeoutMs: 100 });
+		vi.advanceTimersByTime(101);
+		child.emit("close", null);
+		const result = await promise;
+		expect(result.timedOut).toBe(true);
+		expect(captures).toContainEqual(["rm", "-f", "issuepilot-timeout"]);
+		const refused = await container.run(["later"]);
+		expect(refused.exitCode).toBe(124);
+		expect(refused.stderr).toContain("terminated");
+		await expect(container.exec("echo later", "/work", { onData: () => undefined })).rejects.toThrow("terminated");
 	});
 
 	it("rejects when docker run produces no container id", async () => {

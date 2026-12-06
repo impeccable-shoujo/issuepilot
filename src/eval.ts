@@ -5,7 +5,7 @@
  * 10% means the failure taxonomy is missing a category.
  */
 
-import type { FailureCategory, RunRecord } from "./runs.ts";
+import { type FailureCategory, normalizeRunRecord, type RunRecord } from "./runs.ts";
 
 export interface ModelStats {
 	/** `provider/model-id`, or "(settings default)" when the run had no explicit model. */
@@ -36,8 +36,34 @@ export interface EvalReport {
 	models: ModelStats[];
 }
 
+/** Parse a `YYYY-MM-DD` lower bound in local time; undefined means invalid. */
+export function parseSinceDate(value: string): number | undefined {
+	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+	if (!match) return undefined;
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	const date = new Date(year, month - 1, day);
+	if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return undefined;
+	return date.getTime();
+}
+
+/** Apply the eval command's filters. `since` is epoch ms from `parseSinceDate`. */
+export function filterRunRecords(
+	records: RunRecord[],
+	filters: { repo?: string; model?: string; since?: number },
+): RunRecord[] {
+	return records.filter(
+		(record) =>
+			(!filters.repo || record.repo === filters.repo) &&
+			(!filters.model || record.model === filters.model) &&
+			(filters.since === undefined || record.phases.startedAt >= filters.since),
+	);
+}
+
 export function summarizeRuns(records: RunRecord[]): EvalReport {
-	const analyzedRecords = records.filter((record) => record.failureCategory !== "infra_error");
+	const normalized = records.map(normalizeRunRecord);
+	const analyzedRecords = normalized.filter((record) => record.failureCategory !== "infra_error");
 	const opened = analyzedRecords.filter((record) => record.status === "pr_opened").length;
 	const analyzed = analyzedRecords.length;
 

@@ -25,6 +25,33 @@ export interface IssueTrigger {
 	issue: number;
 }
 
+/** Max remembered delivery IDs; older entries are dropped FIFO. */
+const DELIVERY_HISTORY_LIMIT = 1024;
+/** GitHub delivery IDs are UUIDs; cap the length so a signed payload cannot grow the cache without bound. */
+const DELIVERY_ID_MAX_LENGTH = 200;
+
+/**
+ * Reject delivery IDs that have already been accepted. Bounded so a long-lived
+ * `serve` process cannot grow this cache without limit; eviction means a redelivery
+ * older than the last N IDs is no longer recognised, which the queue's own
+ * in-flight dedup still covers for concurrent runs.
+ */
+export function createDeliveryDeduper(limit = DELIVERY_HISTORY_LIMIT): (id: string) => boolean {
+	const seen = new Set<string>();
+	const order: string[] = [];
+	return (id: string): boolean => {
+		if (id.length === 0 || id.length > DELIVERY_ID_MAX_LENGTH) return false;
+		if (seen.has(id)) return false;
+		seen.add(id);
+		order.push(id);
+		if (order.length > limit) {
+			const oldest = order.shift();
+			if (oldest !== undefined) seen.delete(oldest);
+		}
+		return true;
+	};
+}
+
 export type WebhookDecision =
 	| { kind: "trigger"; trigger: IssueTrigger }
 	| { kind: "ignore"; reason: string };
@@ -35,7 +62,12 @@ export type WebhookDecision =
  * trigger label and the issue is open. The bot never adds labels itself, so
  * a re-label after a finished run is an intentional rerun.
  */
-export function decideWebhook(event: string | undefined, body: string, triggerLabel: string): WebhookDecision {
+export function decideWebhook(
+	event: string | undefined,
+	body: string,
+	triggerLabel: string,
+	allowedRepos?: readonly string[],
+): WebhookDecision {
 	let payload: unknown;
 	try {
 		payload = JSON.parse(body);
@@ -58,5 +90,8 @@ export function decideWebhook(event: string | undefined, body: string, triggerLa
 	if (delivery.issue.state !== "open") return { kind: "ignore", reason: `issue is ${delivery.issue.state ?? "unknown"}` };
 	const repo = delivery.repository?.full_name;
 	if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return { kind: "ignore", reason: "no repository full_name" };
+	if (allowedRepos && allowedRepos.length > 0 && !allowedRepos.includes(repo)) {
+		return { kind: "ignore", reason: `repository ${repo} is not allowed` };
+	}
 	return { kind: "trigger", trigger: { repo, issue: delivery.issue.number } };
 }

@@ -5,7 +5,13 @@ import type { RunConfig } from "../src/config.ts";
 import { createServeServer, type ServeHandle } from "../src/serve.ts";
 
 const SECRET = "hook-secret";
-const SERVE = { port: 0, secret: SECRET, triggerLabel: "issuepilot" };
+const SERVE = {
+	port: 0,
+	secret: SECRET,
+	triggerLabel: "issuepilot",
+	execImage: "node:24-slim",
+	allowedRepos: undefined,
+};
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
 	let resolve!: () => void;
@@ -27,6 +33,10 @@ function issuePayload(overrides: Record<string, unknown> = {}): string {
 
 function sign(body: string): string {
 	return `sha256=${createHmac("sha256", SECRET).update(body, "utf8").digest("hex")}`;
+}
+
+function triggerHeaders(body: string, delivery = "delivery-1"): Record<string, string> {
+	return { "x-github-event": "issues", "x-hub-signature-256": sign(body), "x-github-delivery": delivery };
 }
 
 async function listen(handle: ServeHandle): Promise<number> {
@@ -54,12 +64,13 @@ describe("webhook server", () => {
 		});
 		const port = await listen(handle);
 		const body = issuePayload();
-		const result = await post(port, "/webhook", body, { "x-github-event": "issues", "x-hub-signature-256": sign(body) });
+		const result = await post(port, "/webhook", body, triggerHeaders(body));
 		expect(result).toEqual({ status: 202, json: { status: "queued", key: "owner/repo#42" } });
 		await started.promise;
 		expect(calls).toHaveLength(1);
 		expect(calls[0]?.repo).toBe("owner/repo");
 		expect(calls[0]?.issue).toBe(42);
+		expect(calls[0]?.execImage).toBe("node:24-slim");
 		finished.resolve();
 		await handle.queue.idle();
 		handle.server.close();
@@ -77,10 +88,9 @@ describe("webhook server", () => {
 		});
 		const port = await listen(handle);
 		const body = issuePayload();
-		const headers = { "x-github-event": "issues", "x-hub-signature-256": sign(body) };
-		await post(port, "/webhook", body, headers);
+		await post(port, "/webhook", body, triggerHeaders(body, "delivery-first"));
 		await started.promise;
-		const duplicate = await post(port, "/webhook", body, headers);
+		const duplicate = await post(port, "/webhook", body, triggerHeaders(body, "delivery-second"));
 		expect(duplicate).toEqual({ status: 200, json: { status: "duplicate", key: "owner/repo#42" } });
 		finished.resolve();
 		await handle.queue.idle();
@@ -113,7 +123,7 @@ describe("webhook server", () => {
 		});
 		const port = await listen(handle);
 		const body = issuePayload({ label: { name: "bug" } });
-		const result = await post(port, "/webhook", body, { "x-github-event": "issues", "x-hub-signature-256": sign(body) });
+		const result = await post(port, "/webhook", body, triggerHeaders(body));
 		expect(result.status).toBe(200);
 		expect(result.json).toMatchObject({ status: "ignored" });
 		await handle.queue.idle();
@@ -132,7 +142,7 @@ describe("webhook server", () => {
 		});
 		const port = await listen(handle);
 		const body = issuePayload();
-		await post(port, "/webhook", body, { "x-github-event": "issues", "x-hub-signature-256": sign(body) });
+		await post(port, "/webhook", body, triggerHeaders(body));
 		await started.promise;
 		const health = await fetch(`http://127.0.0.1:${port}/healthz`);
 		expect(health.status).toBe(200);
@@ -161,10 +171,9 @@ describe("webhook server", () => {
 		try {
 			const port = await listen(handle);
 			const body = issuePayload();
-			const headers = { "x-github-event": "issues", "x-hub-signature-256": sign(body) };
-			expect((await post(port, "/webhook", body, headers)).status).toBe(202);
+			expect((await post(port, "/webhook", body, triggerHeaders(body, "delivery-a"))).status).toBe(202);
 			await handle.queue.idle();
-			expect((await post(port, "/webhook", body, headers)).status).toBe(202);
+			expect((await post(port, "/webhook", body, triggerHeaders(body, "delivery-b"))).status).toBe(202);
 			await handle.queue.idle();
 			expect(configs).toHaveLength(2);
 			for (const config of configs) {
@@ -180,6 +189,65 @@ describe("webhook server", () => {
 			if (previousKey === undefined) delete process.env.ISSUEPILOT_API_KEY;
 			else process.env.ISSUEPILOT_API_KEY = previousKey;
 		}
+	});
+
+	it("ignores a redelivery of the same delivery ID after the run finished", async () => {
+		const runs: RunConfig[] = [];
+		const handle = createServeServer(SERVE, {
+			runIssue: async (config) => {
+				runs.push(config);
+			},
+			log: () => undefined,
+		});
+		const port = await listen(handle);
+		const body = issuePayload();
+		const headers = triggerHeaders(body, "delivery-redelivery");
+		try {
+			expect((await post(port, "/webhook", body, headers)).status).toBe(202);
+			await handle.queue.idle();
+			const repeated = await post(port, "/webhook", body, headers);
+			expect(repeated).toEqual({ status: 200, json: { status: "duplicate", delivery: "delivery-redelivery" } });
+			expect(runs).toHaveLength(1);
+		} finally {
+			handle.server.close();
+		}
+	});
+
+	it("rejects a signed trigger without a delivery ID", async () => {
+		const handle = createServeServer(SERVE, {
+			runIssue: async () => {
+				throw new Error("must not run");
+			},
+			log: () => undefined,
+		});
+		const port = await listen(handle);
+		const body = issuePayload();
+		const result = await post(port, "/webhook", body, {
+			"x-github-event": "issues",
+			"x-hub-signature-256": sign(body),
+		});
+		expect(result).toEqual({ status: 400, json: { error: "missing x-github-delivery header" } });
+		handle.server.close();
+	});
+
+	it("ignores a signed trigger from a repository outside the allowlist", async () => {
+		const handle = createServeServer(
+			{ ...SERVE, allowedRepos: ["trusted/repo"] },
+			{
+				runIssue: async () => {
+					throw new Error("must not run");
+				},
+				log: () => undefined,
+			},
+		);
+		const port = await listen(handle);
+		const body = issuePayload();
+		const result = await post(port, "/webhook", body, triggerHeaders(body, "delivery-untrusted"));
+		expect(result).toEqual({
+			status: 200,
+			json: { status: "ignored", reason: "repository owner/repo is not allowed" },
+		});
+		handle.server.close();
 	});
 
 	it("refuses oversized payloads with 413", async () => {

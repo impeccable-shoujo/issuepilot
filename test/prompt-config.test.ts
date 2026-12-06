@@ -48,6 +48,12 @@ describe("config", () => {
 		expect(parseIssueRef("42")).toBeNull();
 	});
 
+	it("uses real-run headroom for the default token and time caps", () => {
+		const config = resolveConfig({ repo: "o/r", issue: 1 });
+		expect(config.budgetTokens).toBe(500_000);
+		expect(config.timeoutMinutes).toBe(60);
+	});
+
 	it("applies flag overrides over environment defaults", () => {
 		const config = resolveConfig({ repo: "o/r", issue: 1, budgetUsd: 2 });
 		expect(config.budgetUsd).toBe(2);
@@ -108,13 +114,44 @@ describe("config", () => {
 		process.env.ISSUEPILOT_WEBHOOK_SECRET = "  secret  ";
 		process.env.ISSUEPILOT_WEBHOOK_PORT = "9090";
 		process.env.ISSUEPILOT_TRIGGER_LABEL = "fix-me";
+		process.env.ISSUEPILOT_EXEC_IMAGE = "node:24-slim";
 		try {
-			expect(resolveServeConfig()).toEqual({ port: 9090, secret: "secret", triggerLabel: "fix-me" });
-			expect(resolveServeConfig({ port: 3000, label: "pilot" })).toEqual({ port: 3000, secret: "secret", triggerLabel: "pilot" });
+			expect(resolveServeConfig()).toEqual({
+				port: 9090,
+				secret: "secret",
+				triggerLabel: "fix-me",
+				execImage: "node:24-slim",
+				allowedRepos: undefined,
+			});
+			expect(resolveServeConfig({ port: 3000, label: "pilot", execImage: "busybox" })).toEqual({
+				port: 3000,
+				secret: "secret",
+				triggerLabel: "pilot",
+				execImage: "busybox",
+				allowedRepos: undefined,
+			});
+			delete process.env.ISSUEPILOT_EXEC_IMAGE;
+			expect(resolveServeConfig()).toMatchObject({ error: expect.stringContaining("ISSUEPILOT_EXEC_IMAGE") });
 		} finally {
 			delete process.env.ISSUEPILOT_WEBHOOK_SECRET;
 			delete process.env.ISSUEPILOT_WEBHOOK_PORT;
 			delete process.env.ISSUEPILOT_TRIGGER_LABEL;
+			delete process.env.ISSUEPILOT_EXEC_IMAGE;
+		}
+	});
+
+	it("parses the repository allowlist and rejects malformed entries", () => {
+		process.env.ISSUEPILOT_WEBHOOK_SECRET = "secret";
+		process.env.ISSUEPILOT_EXEC_IMAGE = "node:24-slim";
+		process.env.ISSUEPILOT_ALLOWED_REPOS = " owner/repo , other/repo, ";
+		try {
+			expect(resolveServeConfig()).toMatchObject({ allowedRepos: ["owner/repo", "other/repo"] });
+			process.env.ISSUEPILOT_ALLOWED_REPOS = "owner/repo,not-a-repo-ref";
+			expect(resolveServeConfig()).toMatchObject({ error: expect.stringContaining("owner/repo values") });
+		} finally {
+			delete process.env.ISSUEPILOT_WEBHOOK_SECRET;
+			delete process.env.ISSUEPILOT_EXEC_IMAGE;
+			delete process.env.ISSUEPILOT_ALLOWED_REPOS;
 		}
 	});
 });

@@ -1,9 +1,10 @@
 /**
  * Suite verification: beyond the repro script, the worker reruns the project's
- * test suite (the package.json "test" script, via `npm test`) before delivery.
- * A suite that passed at the base commit but fails on the fix rejects the PR
- * (`tests_failed`); a suite already failing at base is a pre-existing condition
- * and only recorded as evidence — it is not this fix's fault.
+ * test suite before delivery. The command comes from ISSUEPILOT_TEST_COMMAND,
+ * a package.json `test` script, a Python/pytest setup, or a Makefile `test`
+ * target. A suite that passed at the base commit but fails on the fix rejects
+ * the PR (`tests_failed`); a suite already failing at base is a pre-existing
+ * condition and only recorded as evidence — it is not this fix's fault.
  */
 
 import { exec } from "node:child_process";
@@ -11,7 +12,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type CommandRunner, type CommandRunResult, formatCommandOutput } from "./command-run.ts";
 import { agentSafeEnv } from "./config.ts";
-import { checkoutBranch, checkoutCommit } from "./git.ts";
+import { addedFiles, checkoutBranch, checkoutCommit } from "./git.ts";
 import type { SuiteEvidence } from "./runs.ts";
 
 export type SuiteVerification =
@@ -19,20 +20,64 @@ export type SuiteVerification =
 	| { ok: true; evidence: SuiteEvidence | undefined }
 	| { ok: false; reason: string };
 
-/** The repo's test script, or undefined when there is no package.json test entry. */
-async function testScript(worktree: string): Promise<string | undefined> {
-	let raw: string;
+export interface SuiteCommand {
+	/** Raw argv, so the same command works through the host shell and container exec. */
+	argv: string[];
+	/** Human-readable form recorded in the run evidence. */
+	label: string;
+}
+
+async function fileText(worktree: string, name: string): Promise<string | undefined> {
 	try {
-		raw = await readFile(join(worktree, "package.json"), "utf8");
+		return await readFile(join(worktree, name), "utf8");
 	} catch {
 		return undefined;
 	}
-	try {
-		const parsed = JSON.parse(raw) as { scripts?: { test?: string } };
-		return parsed.scripts?.test;
-	} catch {
-		return undefined;
+}
+
+/**
+ * Parse the explicit override. Tokens are whitespace-separated and may not
+ * contain shell metacharacters: both runners receive argv, but the host one
+ * joins it into a shell command, so metacharacters would be an injection path.
+ */
+export function parseTestCommand(value: string | undefined): SuiteCommand | undefined {
+	const trimmed = value?.trim();
+	if (!trimmed) return undefined;
+	const argv = trimmed.split(/\s+/);
+	if (argv.some((token) => /[;|&$<>()`"'\n\r]/.test(token))) {
+		throw new Error("ISSUEPILOT_TEST_COMMAND must be plain whitespace-separated tokens without shell metacharacters");
 	}
+	return { argv, label: trimmed };
+}
+
+/** Detect the command that runs this repo's suite; undefined when none is declared. */
+export async function detectSuite(worktree: string): Promise<SuiteCommand | undefined> {
+	const override = parseTestCommand(process.env.ISSUEPILOT_TEST_COMMAND);
+	if (override) return override;
+	const packageJson = await fileText(worktree, "package.json");
+	if (packageJson) {
+		try {
+			const parsed = JSON.parse(packageJson) as { scripts?: { test?: string } };
+			if (parsed.scripts?.test) return { argv: ["npm", "test"], label: "npm test" };
+		} catch {
+			// A malformed package.json declares no usable suite.
+		}
+	}
+	const pyproject = await fileText(worktree, "pyproject.toml");
+	const pythonSetup =
+		pyproject?.includes("[tool.pytest") ||
+		(await fileText(worktree, "pytest.ini")) !== undefined ||
+		(await fileText(worktree, "tox.ini")) !== undefined ||
+		(await fileText(worktree, "setup.cfg"))?.includes("[tool:pytest]");
+	if (pythonSetup) return { argv: ["python", "-m", "pytest", "-q"], label: "python -m pytest -q" };
+	const makefile = await fileText(worktree, "Makefile");
+	if (/^test\s*:/m.test(makefile ?? "")) return { argv: ["make", "test"], label: "make test" };
+	return undefined;
+}
+
+function looksLikeTest(path: string): boolean {
+	const name = path.split("/").at(-1) ?? "";
+	return /(^|[/._-])(tests?|specs?|__tests__)([/._-]|$)/i.test(path) || /(^|[._-])(test|spec)\.[^.]+$/i.test(name);
 }
 
 /** Host runner: shell exec of the fixed npm command in the worktree. */
@@ -67,19 +112,29 @@ export async function verifySuite(options: {
 	run?: CommandRunner;
 }): Promise<SuiteVerification> {
 	const { worktree, base, branch, timeoutMs } = options;
-	if (!(await testScript(worktree))) return { ok: true, evidence: undefined };
+	let suite: SuiteCommand | undefined;
+	try {
+		suite = await detectSuite(worktree);
+	} catch (error) {
+		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+	}
+	if (!suite) {
+		const added = (await addedFiles(worktree, base)).filter(looksLikeTest);
+		if (added.length > 0) {
+			return {
+				ok: false,
+				reason: `fix adds test files (${added.join(", ")}) but no test suite command was detected; set ISSUEPILOT_TEST_COMMAND`,
+			};
+		}
+		return { ok: true, evidence: undefined };
+	}
 	const runSuite: CommandRunner = options.run ?? hostSuiteRunner(worktree);
-	// The command is fixed — npm reads the script from package.json itself, so
-	// repo content is never interpolated into the worker's command line. The
-	// host path goes through a shell (npm is a .cmd shim on Windows); the
-	// container path runs argv directly inside the image's PATH.
-	const npmTest = ["npm", "test"];
 
-	const fixRun = await runSuite(npmTest, timeoutMs);
+	const fixRun = await runSuite(suite.argv, timeoutMs);
 	if (fixRun.code === 0) {
 		return {
 			ok: true,
-			evidence: { command: "npm test", status: "passed", fixRun: summarizeRun(fixRun), baseRun: undefined },
+			evidence: { command: suite.label, status: "passed", fixRun: summarizeRun(fixRun), baseRun: undefined },
 		};
 	}
 
@@ -88,7 +143,7 @@ export async function verifySuite(options: {
 	await checkoutCommit(worktree, base);
 	let baseRun: CommandRunResult | undefined;
 	try {
-		if (await testScript(worktree)) baseRun = await runSuite(npmTest, timeoutMs);
+		if (await detectSuite(worktree)) baseRun = await runSuite(suite.argv, timeoutMs);
 	} finally {
 		await checkoutBranch(worktree, branch);
 	}
@@ -108,7 +163,7 @@ export async function verifySuite(options: {
 	return {
 		ok: true,
 		evidence: {
-			command: "npm test",
+			command: suite.label,
 			status: "pre_existing_failure",
 			fixRun: summarizeRun(fixRun),
 			baseRun: summarizeRun(baseRun),

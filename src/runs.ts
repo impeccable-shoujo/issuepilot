@@ -7,6 +7,9 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 
 export type RunStatus = "pr_opened" | "failed" | "budget_exceeded";
 
+/** Stamp on records written by this version; absent means a legacy record. */
+export const RUN_SCHEMA_VERSION = 1;
+
 /**
  * Failure categories, mirroring the canonical table in the product doc
  * (issuepilot-product-v2.md §6.5). Eval statistics exclude `infra_error`;
@@ -55,6 +58,8 @@ export interface PhaseTiming {
 }
 
 export interface RunRecord {
+	/** Schema stamp; absent in records written before the taxonomy was stable. */
+	schemaVersion?: number;
 	/** Short run id, used as the file name stem. */
 	id: string;
 	repo: string;
@@ -99,8 +104,33 @@ export function makeRunId(now: Date, issue: number): string {
 export async function writeRunRecord(runsDir: string, record: RunRecord): Promise<string> {
 	await mkdir(runsDir, { recursive: true });
 	const file = `${runsDir}/${record.id}.json`;
-	await writeFile(file, `${JSON.stringify(record, null, "\t")}\n`, "utf8");
+	await writeFile(file, `${JSON.stringify({ ...record, schemaVersion: RUN_SCHEMA_VERSION }, null, "\t")}\n`, "utf8");
 	return file;
+}
+
+/** Outcome prefixes that legacy records left in `other` can be classified by. */
+const LEGACY_FAILURE_PREFIXES: Array<[RegExp, FailureCategory]> = [
+	[/^Worker error:/i, "infra_error"],
+	[/^Budget exceeded\b/i, "budget"],
+	[/^Wall-clock timeout reached\b/i, "budget"],
+	[/^Reproduction evidence rejected:/i, "no_reproduction_evidence"],
+	[/^Diff guard rejected:/i, "diff_too_large"],
+	[/^Agent reported FIXED but the worktree has no changes\./i, "no_changes"],
+];
+
+/**
+ * Reclassify unversioned records whose `other`/missing category can be read
+ * from a canonical outcome prefix. Records with a deliberate category and all
+ * new records are returned unchanged, so this never rewrites a resolved verdict.
+ */
+export function normalizeRunRecord(record: RunRecord): RunRecord {
+	if (record.schemaVersion !== undefined) return record;
+	if (record.status === "pr_opened") return record;
+	if (record.failureCategory && record.failureCategory !== "other") return record;
+	const outcome = record.outcome.trim();
+	const category = LEGACY_FAILURE_PREFIXES.find(([prefix]) => prefix.test(outcome))?.[1];
+	if (!category) return record;
+	return { ...record, failureCategory: category, schemaVersion: RUN_SCHEMA_VERSION };
 }
 
 /** Read every parseable run record from `runsDir`; corrupt files are skipped. */
@@ -114,7 +144,7 @@ export async function readRunRecords(runsDir: string): Promise<RunRecord[]> {
 	const records: RunRecord[] = [];
 	for (const entry of entries.filter((name) => name.endsWith(".json")).sort()) {
 		try {
-			records.push(JSON.parse(await readFile(`${runsDir}/${entry}`, "utf8")) as RunRecord);
+			records.push(normalizeRunRecord(JSON.parse(await readFile(`${runsDir}/${entry}`, "utf8")) as RunRecord));
 		} catch {
 			// A corrupt record must not poison the aggregate.
 		}
