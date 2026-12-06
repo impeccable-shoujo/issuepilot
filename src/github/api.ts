@@ -13,17 +13,22 @@ export type GhExec = (args: string[], stdin?: string) => Promise<string>;
  * GH_TOKEN per call when given — the token is injected per child process, so
  * it never needs to live in the shared environment the agent sees.
  */
-export function ghExec(token?: string): GhExec {
+export function ghExec(token?: string, timeoutMs = 120_000): GhExec {
 	return (args, stdin) =>
 		new Promise((resolve, reject) => {
 			const env = token ? { ...process.env, GH_TOKEN: token } : undefined;
-			const child = execFile("gh", args, { maxBuffer: 16 * 1024 * 1024, windowsHide: true, env }, (error, stdout, stderr) => {
-				if (error) {
-					reject(new Error(`gh ${args[0]} failed: ${stderr.trim() || error.message}`));
-				} else {
-					resolve(stdout);
-				}
-			});
+			const child = execFile(
+				"gh",
+				args,
+				{ maxBuffer: 16 * 1024 * 1024, windowsHide: true, env, timeout: timeoutMs },
+				(error, stdout, stderr) => {
+					if (error) {
+						reject(new Error(`gh ${args[0]} failed: ${stderr.trim() || error.message}`));
+					} else {
+						resolve(stdout);
+					}
+				},
+			);
 			// `--body-file -` reads the body from stdin so bodies never appear in argv.
 			if (stdin !== undefined) child.stdin?.end(stdin);
 		});

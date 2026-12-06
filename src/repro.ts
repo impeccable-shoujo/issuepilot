@@ -47,6 +47,8 @@ export interface ReproVerificationOptions {
 	baseTree: string;
 	/** Runner factory; the worker routes it into the verification container. */
 	runFor?: (dir: string) => CommandRunner;
+	/** Wall-clock cap for each run; the worker passes the remaining run budget. */
+	timeoutMs?: number;
 }
 
 /**
@@ -58,6 +60,7 @@ export interface ReproVerificationOptions {
 export async function verifyReproduction(options: ReproVerificationOptions): Promise<ReproVerification> {
 	const { fixTree, baseTree } = options;
 	const runFor = options.runFor ?? ((dir: string) => hostCommandRunner(dir));
+	const timeoutMs = Math.max(1, options.timeoutMs ?? REPRO_TIMEOUT_MS);
 
 	let entries: string[];
 	try {
@@ -72,7 +75,7 @@ export async function verifyReproduction(options: ReproVerificationOptions): Pro
 	const command = reproCommand(script);
 	if (!command) return { ok: false, reason: `unsupported repro script type: ${scriptName}` };
 
-	const fixRun = await runFor(fixTree)(command, REPRO_TIMEOUT_MS);
+	const fixRun = await runFor(fixTree)(command, timeoutMs);
 	if (fixRun.code !== 0) {
 		return { ok: false, reason: `repro script failed on the fixed code (exit ${fixRun.code})\n${fixRun.output.slice(-800)}` };
 	}
@@ -81,7 +84,7 @@ export async function verifyReproduction(options: ReproVerificationOptions): Pro
 	// exist if the script was added to an existing directory.
 	await mkdir(join(baseTree, ".issuepilot"), { recursive: true });
 	await copyFile(join(fixTree, script), join(baseTree, script));
-	const baseRun = await runFor(baseTree)(command, REPRO_TIMEOUT_MS);
+	const baseRun = await runFor(baseTree)(command, timeoutMs);
 
 	if (baseRun.code === 0) {
 		return { ok: false, reason: "repro script passed against the base commit — it does not reproduce the reported bug" };

@@ -20,6 +20,8 @@ export interface GitOptions {
 	cwd?: string;
 	/** Extra environment for the git child process (e.g. the push token). */
 	env?: Record<string, string>;
+	/** Wall-clock cap for the git child, including network operations. */
+	timeoutMs?: number;
 }
 
 export interface GitChange {
@@ -43,7 +45,7 @@ function run(args: string[], options: GitOptions): Promise<string> {
 		execFile(
 			"git",
 			[...SAFE_GIT_ARGS, ...args],
-			{ cwd: options.cwd, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: options.env },
+			{ cwd: options.cwd, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: options.env, timeout: options.timeoutMs },
 			(error, stdout, stderr) => {
 				if (error) {
 					const command = args.slice(0, 3).join(" ");
@@ -297,8 +299,14 @@ export async function createTrustedWorktree(options: {
 	branch: string;
 	token: string | undefined;
 	protocol: "https" | "ssh";
+	/** Wall-clock cap for the clone. */
+	timeoutMs?: number;
 }): Promise<void> {
-	await cloneRepo(options.repo, options.targetWorktree, { token: options.token, protocol: options.protocol });
+	await cloneRepo(options.repo, options.targetWorktree, {
+		token: options.token,
+		protocol: options.protocol,
+		timeoutMs: options.timeoutMs,
+	});
 	const dir = options.targetWorktree;
 	const hasBase = async (): Promise<boolean> => {
 		try {
@@ -394,17 +402,18 @@ export async function pushBranch(
 	token: string,
 	protocol: "https" | "ssh" = "https",
 	remote = "origin",
+	timeoutMs?: number,
 ): Promise<void> {
 	await sanitizeGitConfig(dir);
 	const pushArgs = branch.startsWith(ISSUEPILOT_BRANCH_PREFIX)
 		? ["push", "--force", remote, `${branch}:${branch}`]
 		: ["push", remote, `${branch}:${branch}`];
 	if (protocol === "ssh") {
-		await run(pushArgs, { cwd: dir, token: undefined });
+		await run(pushArgs, { cwd: dir, token: undefined, timeoutMs });
 		return;
 	}
 	const { args, env } = httpsPushConfig(token);
-	await run([...args, ...pushArgs], { cwd: dir, token, env });
+	await run([...args, ...pushArgs], { cwd: dir, token, env, timeoutMs });
 }
 
 /** Read the remote default branch name. */

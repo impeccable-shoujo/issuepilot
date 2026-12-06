@@ -177,6 +177,10 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 	const runId = makeRunId(new Date(), config.issue);
 	const gateState: SafetyGateState = { blocked: [] };
 	const startedAt = deps.now();
+	// One wall-clock budget covers the whole pipeline, not just the agent
+	// session: clone, evidence reruns, push, and PR creation all count.
+	const deadline = Date.now() + config.timeoutMinutes * 60 * 1000;
+	const remainingMs = (): number => deadline - Date.now();
 	let exceededBudget = false;
 	let timedOut = false;
 	let created: CreatedSession | undefined;
@@ -226,6 +230,14 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		return { record, recordPath: `${config.runsDir}/${record.id}.json`, prUrl: record.prUrl };
 	};
 
+	/** Stop before delivery when the global deadline has passed. */
+	const stopForTimeout = async (outcome: string, body: string): Promise<WorkerResult> => {
+		timedOut = true;
+		const result = await finish(outcome, "budget");
+		await comment(body);
+		return result;
+	};
+
 	// Claim the issue: self-assign plus a plan comment, so taking the job is visible.
 	// Assignment failure must not abort the run.
 	try {
@@ -243,7 +255,11 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 	let evidenceRoot: string | undefined;
 	try {
 		const issue = await client.getIssue(config.issue);
-		await deps.git.cloneRepo(config.repo, worktree, { token: config.githubToken, protocol: config.gitProtocol });
+		await deps.git.cloneRepo(config.repo, worktree, {
+			token: config.githubToken,
+			protocol: config.gitProtocol,
+			timeoutMs: Math.max(1, remainingMs()),
+		});
 		// Deterministic branch name: a rerun force-updates the same remote
 		// branch (and its open PR) instead of leaving dead branches behind.
 		const branch = `issuepilot/issue-${config.issue}`;
@@ -276,7 +292,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		const timeout = setTimeout(() => {
 			timedOut = true;
 			void session.abort();
-		}, config.timeoutMinutes * 60 * 1000);
+		}, Math.max(1, remainingMs()));
 		const unsubscribe = session.subscribe(() => {
 			if (exceededBudget) return;
 			const totals = tracker.update(session.state.messages);
@@ -330,6 +346,13 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			return result;
 		}
 
+		if (remainingMs() <= 0) {
+			return stopForTimeout(
+				"Wall-clock timeout reached before building the trusted clone; no PR opened.",
+				"IssuePilot stopped: the run's wall-clock cap was reached before delivery. No PR was opened.",
+			);
+		}
+
 		// The agent's worktree — including its .git — is untrusted. Freeze it,
 		// then build a fresh clone at the base commit and copy only file content
 		// across. Commits, evidence runs, and the push happen in the trusted copy,
@@ -345,6 +368,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			branch,
 			token: config.githubToken,
 			protocol: config.gitProtocol,
+			timeoutMs: Math.max(1, remainingMs()),
 		});
 		trustedCreated = true;
 		await deps.git.applyAgentChanges({ sourceWorktree: worktree, targetWorktree: trustedWorktree, base });
@@ -367,6 +391,13 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			);
 			return result;
 		}
+		if (remainingMs() <= 0) {
+			return stopForTimeout(
+				"Wall-clock timeout reached before evidence reruns; no PR opened.",
+				"IssuePilot stopped: the run's wall-clock cap was reached before verification completed. No PR was opened.",
+			);
+		}
+
 		// Evidence runs in disposable fix/base snapshots that carry no `.git`, so a
 		// repro or suite script cannot rewrite the trusted repository or leave
 		// side effects behind for a later checkout.
@@ -386,7 +417,12 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 
 		// Evidence is enforced by rerunning the repro, not by trusting the agent:
 		// it must fail against the base commit and pass on the fix.
-		const repro = await deps.verifyReproduction({ fixTree: evidence.fixTree, baseTree: evidence.baseTree, runFor });
+		const repro = await deps.verifyReproduction({
+			fixTree: evidence.fixTree,
+			baseTree: evidence.baseTree,
+			runFor,
+			timeoutMs: Math.max(1, Math.min(120_000, remainingMs())),
+		});
 		if (!repro.ok) {
 			const result = await finish(`Reproduction evidence rejected: ${repro.reason}. No PR opened.`, "no_reproduction_evidence");
 			await comment(
@@ -401,7 +437,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		const suite = await deps.verifySuite({
 			fixTree: evidence.fixTree,
 			baseTree: evidence.baseTree,
-			timeoutMs: config.suiteTimeoutMinutes * 60 * 1000,
+			timeoutMs: Math.max(1, Math.min(config.suiteTimeoutMinutes * 60 * 1000, remainingMs())),
 			runFor,
 			addedFiles: added,
 		});
@@ -420,6 +456,12 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		if (headAfterEvidence !== fixCommit) {
 			throw new Error("trusted worktree commit changed while evidence ran; refusing to push an unverified change");
 		}
+		if (remainingMs() <= 0) {
+			return stopForTimeout(
+				"Wall-clock timeout reached before pushing the fix; no PR opened.",
+				"IssuePilot stopped: the run's wall-clock cap was reached before the fix was pushed. No PR was opened.",
+			);
+		}
 		if (config.gitProtocol === "https" && !config.githubToken) {
 			throw new Error("GITHUB_TOKEN is required to push over https; set it or use ISSUEPILOT_GIT_PROTOCOL=ssh");
 		}
@@ -429,6 +471,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			config.githubToken ?? "",
 			config.gitProtocol,
 			githubRemoteUrl(config.repo, config.gitProtocol),
+			Math.max(1, remainingMs()),
 		);
 		const defaultBranchName = await deps.git.defaultBranch(trustedWorktree);
 		const prUrl = await client.openDraftPr({
@@ -443,14 +486,15 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		await comment(`IssuePilot opened draft PR: ${prUrl}\n\nSummary: ${outcome.summary}\n\n${changes.stat}\n\nReview required; the PR is never merged automatically.`);
 		return result;
 	} catch (error) {
-		const message = timedOut
+		const expired = timedOut || Date.now() >= deadline;
+		const message = expired
 			? "wall-clock timeout reached; task aborted"
 			: error instanceof Error
 				? error.message
 				: String(error);
 		// Everything reaching this handler is worker plumbing (clone, push, gh)
 		// or a wall-clock abort — never an agent-capability signal.
-		const result = await finish(`Worker error: ${message}`, timedOut ? "budget" : "infra_error");
+		const result = await finish(`Worker error: ${message}`, expired ? "budget" : "infra_error");
 		await comment(`IssuePilot run failed with an internal error: ${message}`);
 		return result;
 	} finally {

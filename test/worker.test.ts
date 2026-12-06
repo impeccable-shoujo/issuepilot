@@ -580,6 +580,23 @@ describe("worker pipeline", () => {
 		expect(calls.comments.at(-1)).toContain("wall-clock cap");
 	});
 
+	it("stops before delivery when the wall-clock deadline expires during evidence", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("RESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		deps.verifyReproduction = async () => {
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			return { ok: true, evidence: { script: ".issuepilot/repro.cjs", baseRun: "exit 1", fixRun: "exit 0" } };
+		};
+
+		const result = await runIssue(testConfig({ timeoutMinutes: 0.002, comment: true }), deps);
+
+		expect(result.record.status).toBe("failed");
+		expect(result.record.failureCategory).toBe("budget");
+		expect(calls.prs.length).toBe(0);
+		expect(calls.git.some((entry) => entry.startsWith("push"))).toBe(false);
+	});
+
 	it("keeps the worker token available across runs but out of the agent environment", async () => {
 		const { runIssue } = await import("../src/worker.ts");
 		process.env.GITHUB_TOKEN = "worker-secret";
