@@ -11,6 +11,9 @@ import { createContainerEditOperations, createContainerGrepTool, createContainer
 
 const WORKTREE = "/w/run-1";
 
+// The tool context is unused by the container grep tool; the SDK requires one.
+const ctx = {} as never;
+
 /** A fake runner that records commands and replays scripted results. */
 function fakeSurface(script: Array<Partial<ContainerRunResult> | ((command: string[]) => Partial<ContainerRunResult>)> = []) {
 	const calls: Array<{ command: string[]; options?: ContainerRunOptions }> = [];
@@ -92,7 +95,7 @@ describe("container grep tool", () => {
 		const surface = fakeSurface([{ stdout: Buffer.from("dir") }, { stdout: Buffer.from("/work/src/a.ts:1:alpha\n/work/src/b.ts:5:beta\n") }]);
 		const tool = createContainerGrepTool(surface, WORKTREE);
 
-		const result = await tool.execute("t1", { pattern: "alpha" }, undefined, undefined, undefined);
+		const result = await tool.execute("t1", { pattern: "alpha" }, undefined, undefined, ctx);
 		const text = (result.content as Array<{ type: string; text: string }>).at(0)?.text ?? "";
 		expect(text).toContain("src/a.ts:1: alpha");
 		expect(text).toContain("src/b.ts:5: beta");
@@ -109,7 +112,7 @@ describe("container grep tool", () => {
 		surface.searchTool = "rg";
 		const tool = createContainerGrepTool(surface, WORKTREE);
 
-		await tool.execute("t1", { pattern: "foo", ignoreCase: true, literal: true, glob: "*.ts", context: 2, limit: 5 }, undefined, undefined, undefined);
+		await tool.execute("t1", { pattern: "foo", ignoreCase: true, literal: true, glob: "*.ts", context: 2, limit: 5 }, undefined, undefined, ctx);
 		const search = surface.calls[1].command;
 		expect(search.slice(0, 5)).toEqual(["rg", "--no-config", "--line-number", "--color=never", "--hidden"]);
 		expect(search).toContain("--ignore-case");
@@ -122,12 +125,12 @@ describe("container grep tool", () => {
 	it("reports no matches for the exit-1 convention and throws for exit 2", async () => {
 		const empty = fakeSurface([{ stdout: Buffer.from("dir") }, { exitCode: 1 }]);
 		const emptyTool = createContainerGrepTool(empty, WORKTREE);
-		const emptyResult = await emptyTool.execute("t1", { pattern: "x" }, undefined, undefined, undefined);
+		const emptyResult = await emptyTool.execute("t1", { pattern: "x" }, undefined, undefined, ctx);
 		expect((emptyResult.content as Array<{ text: string }>).at(0)?.text).toBe("No matches found");
 
 		const broken = fakeSurface([{ stdout: Buffer.from("dir") }, { exitCode: 2, stderr: "unmatched (" }]);
 		const brokenTool = createContainerGrepTool(broken, WORKTREE);
-		await expect(brokenTool.execute("t1", { pattern: "(" }, undefined, undefined, undefined)).rejects.toThrow("unmatched (");
+		await expect(brokenTool.execute("t1", { pattern: "(" }, undefined, undefined, ctx)).rejects.toThrow("unmatched (");
 	});
 
 	it("caps matches at the limit and appends the built-in grep's notice", async () => {
@@ -135,7 +138,7 @@ describe("container grep tool", () => {
 		const surface = fakeSurface([{ stdout: Buffer.from("dir") }, { stdout }]);
 		const tool = createContainerGrepTool(surface, WORKTREE);
 
-		const result = await tool.execute("t1", { pattern: "line", limit: 2 }, undefined, undefined, undefined);
+		const result = await tool.execute("t1", { pattern: "line", limit: 2 }, undefined, undefined, ctx);
 		const text = (result.content as Array<{ text: string }>).at(0)?.text ?? "";
 		expect(text.split("\n").filter((line) => line.includes("f.ts:")).length).toBe(2);
 		expect(text).toContain("2 matches limit reached");
@@ -148,7 +151,7 @@ describe("container grep tool", () => {
 			{ stdout: Buffer.from("/work/a.ts:2-match before\n/work/a.ts:3:the match\n") },
 		]);
 		const tool = createContainerGrepTool(surface, WORKTREE);
-		const result = await tool.execute("t1", { pattern: "the match", context: 1 }, undefined, undefined, undefined);
+		const result = await tool.execute("t1", { pattern: "the match", context: 1 }, undefined, undefined, ctx);
 		const text = (result.content as Array<{ text: string }>).at(0)?.text ?? "";
 		expect(text).toContain("a.ts-2- match before");
 		expect(text).toContain("a.ts:3: the match");
@@ -159,14 +162,14 @@ describe("container grep tool", () => {
 		const tool = createContainerGrepTool(surface, WORKTREE);
 		const controller = new AbortController();
 		controller.abort();
-		await expect(tool.execute("t1", { pattern: "x" }, controller.signal, undefined, undefined)).rejects.toThrow("Operation aborted");
+		await expect(tool.execute("t1", { pattern: "x" }, controller.signal, undefined, ctx)).rejects.toThrow("Operation aborted");
 		expect(surface.calls.length).toBe(0);
 	});
 
 	it("rejects search paths outside the worktree", async () => {
 		const surface = fakeSurface();
 		const tool = createContainerGrepTool(surface, WORKTREE);
-		await expect(tool.execute("t1", { pattern: "x", path: "../../etc" }, undefined, undefined, undefined)).rejects.toThrow("outside the run's worktree");
+		await expect(tool.execute("t1", { pattern: "x", path: "../../etc" }, undefined, undefined, ctx)).rejects.toThrow("outside the run's worktree");
 		expect(surface.calls.length).toBe(0);
 	});
 });
@@ -188,7 +191,7 @@ describe("violation guard", () => {
 	it("never lets tool arguments interpolate into a shell string", async () => {
 		const surface = fakeSurface([{ stdout: Buffer.from("dir") }, { stdout: Buffer.alloc(0) }]);
 		const tool = createContainerGrepTool(surface, WORKTREE);
-		await tool.execute("t1", { pattern: "x'; rm -rf /; echo '" }, undefined, undefined, undefined);
+		await tool.execute("t1", { pattern: "x'; rm -rf /; echo '" }, undefined, undefined, ctx);
 		const search = surface.calls[1].command;
 		// The hostile pattern rides as a plain argv element after `--`.
 		expect(search.at(-2)).toBe("x'; rm -rf /; echo '");

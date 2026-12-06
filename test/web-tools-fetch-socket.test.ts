@@ -65,6 +65,7 @@ describe("fetch tool over a real socket", () => {
 
 		expect(result.isError).toBeUndefined();
 		expect(text).toContain("Hello over a real socket");
-		expect(String(result.structuredContent?.finalUrl)).toMatch(/\/ok$/);
+		const structured = result.structuredContent as { finalUrl?: string } | undefined;
+		expect(String(structured?.finalUrl)).toMatch(/\/ok$/);
 	});
 });

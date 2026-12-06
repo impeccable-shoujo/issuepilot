@@ -15,6 +15,7 @@ function record(overrides: Partial<RunRecord>): RunRecord {
 		suiteEvidence: undefined,
 		baseCommit: undefined,
 		branch: undefined,
+		containerImage: undefined,
 		model: "prov/model-1",
 		phases: { startedAt: 0, finishedAt: 1 },
 		costUsd: 0.1,

@@ -4,14 +4,21 @@
  * ISSUEPILOT_DOCKER_TESTS=1 so environments without Docker skip it.
  */
 
-import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hostCommandRunner } from "../src/command-run.ts";
-import { createContainerExec, createContainerRun, dockerArgvExecArgs, dockerExecArgs, dockerRunArgs, startContainer } from "../src/container.ts";
+import {
+	createContainerExec,
+	createContainerRun,
+	dockerArgvExecArgs,
+	dockerExecArgs,
+	dockerRunArgs,
+	type SpawnFn,
+	startContainer,
+} from "../src/container.ts";
 import { createContainerFileTools } from "../src/container-fs.ts";
 
 describe("docker argument builders", () => {
@@ -89,14 +96,17 @@ describe("docker argument builders", () => {
 	});
 });
 
+type FakeChild = EventEmitter & {
+	stdout: EventEmitter;
+	stderr: EventEmitter;
+	stdin?: EventEmitter & { write: (data: string) => void; end: (data?: string) => void };
+	kill: () => boolean;
+	stdinWritings?: string[];
+};
+
 /** A fake docker exec child: manual data/close control, kill tracking. */
 function fakeChild(withStdin = false) {
-	const child = new EventEmitter() as ChildProcess & {
-		stdout: EventEmitter;
-		stderr: EventEmitter;
-		stdin?: EventEmitter & { write: (data: string) => void; end: () => void };
-		kill: () => void;
-	};
+	const child = new EventEmitter() as unknown as FakeChild;
 	child.stdout = new EventEmitter();
 	child.stderr = new EventEmitter();
 	if (withStdin) {
@@ -109,14 +119,20 @@ function fakeChild(withStdin = false) {
 			if (data !== undefined) stdin.write(data);
 			stdin.emit("end");
 		};
-		(child as { stdinWritings: string[] }).stdinWritings = written;
+		child.stdinWritings = written;
 		child.stdin = stdin;
 	}
 	const state = { killed: false };
 	child.kill = () => {
 		state.killed = true;
+		return true;
 	};
 	return { child, state };
+}
+
+/** The production SpawnFn expects a real ChildProcess; the fake is structurally close. */
+function asSpawnFn(fn: (...args: never[]) => FakeChild): SpawnFn {
+	return fn as unknown as SpawnFn;
 }
 
 describe("createContainerRun", () => {
@@ -126,8 +142,8 @@ describe("createContainerRun", () => {
 
 	it("spawns raw argv docker exec and captures stdout and stderr", async () => {
 		const { child } = fakeChild();
-		const spawnFn = vi.fn(() => child);
-		const run = createContainerRun("cid123", spawnFn);
+		const spawnFn = vi.fn((_command: string, _args?: readonly string[]) => child);
+		const run = createContainerRun("cid123", asSpawnFn(spawnFn));
 		const promise = run(["node", "script.cjs", "--flag"]);
 		child.stdout.emit("data", Buffer.from("out"));
 		child.stderr.emit("data", Buffer.from("err"));
@@ -143,7 +159,7 @@ describe("createContainerRun", () => {
 
 	it("pipes input through stdin and ends it", async () => {
 		const { child } = fakeChild(true);
-		const run = createContainerRun("cid123", () => child);
+		const run = createContainerRun("cid123", asSpawnFn(() => child));
 		const promise = run(["sh", "-c", 'cat > "$1"', "sh", "/work/f.ts"], { input: "content" });
 		child.emit("close", 0);
 		await promise;
@@ -153,7 +169,7 @@ describe("createContainerRun", () => {
 	it("maps a timeout kill to exit code 124 with the timedOut flag", async () => {
 		vi.useFakeTimers();
 		const { child, state } = fakeChild();
-		const run = createContainerRun("cid123", () => child);
+		const run = createContainerRun("cid123", asSpawnFn(() => child));
 		const promise = run(["hang"], { timeoutMs: 500 });
 		vi.advanceTimersByTime(501);
 		child.emit("close", null);
@@ -168,7 +184,7 @@ describe("createContainerRun", () => {
 		const { child, state } = fakeChild();
 		const onTerminate = vi.fn();
 		let invalid = false;
-		const run = createContainerRun("cid123", () => child, { onTerminate, isInvalid: () => invalid });
+		const run = createContainerRun("cid123", asSpawnFn(() => child), { onTerminate, isInvalid: () => invalid });
 		const promise = run(["hang"], { timeoutMs: 500 });
 		vi.advanceTimersByTime(501);
 		invalid = true;
@@ -183,7 +199,7 @@ describe("createContainerRun", () => {
 
 	it("stops collecting stdout past the byte cap and flags truncation", async () => {
 		const { child } = fakeChild();
-		const run = createContainerRun("cid123", () => child);
+		const run = createContainerRun("cid123", asSpawnFn(() => child));
 		const promise = run(["cat", "big.bin"], { maxBytes: 5 });
 		child.stdout.emit("data", Buffer.from("12345"));
 		child.stdout.emit("data", Buffer.from("67890"));
@@ -196,7 +212,7 @@ describe("createContainerRun", () => {
 
 	it("kills the child when the abort signal fires", async () => {
 		const { child, state } = fakeChild();
-		const run = createContainerRun("cid123", () => child);
+		const run = createContainerRun("cid123", asSpawnFn(() => child));
 		const controller = new AbortController();
 		const promise = run(["long"], { signal: controller.signal });
 		controller.abort();
@@ -214,9 +230,9 @@ describe("createContainerExec", () => {
 
 	it("streams stdout and stderr into onData and resolves the exit code", async () => {
 		const { child } = fakeChild();
-		const spawnFn = vi.fn(() => child);
+		const spawnFn = vi.fn((_command: string, _args?: readonly string[]) => child);
 		const chunks: string[] = [];
-		const promise = createContainerExec("cid123", spawnFn)("npm test", "/work", {
+		const promise = createContainerExec("cid123", asSpawnFn(spawnFn))("npm test", "/work", {
 			onData: (data) => chunks.push(data.toString()),
 		});
 		child.stdout.emit("data", Buffer.from("out "));
@@ -234,7 +250,7 @@ describe("createContainerExec", () => {
 	it("kills the child on timeout and reports a terminated exit code", async () => {
 		vi.useFakeTimers();
 		const { child, state } = fakeChild();
-		const promise = createContainerExec("cid123", () => child)("hang", "/work", {
+		const promise = createContainerExec("cid123", asSpawnFn(() => child))("hang", "/work", {
 			onData: () => undefined,
 			timeout: 1000,
 		});
@@ -249,7 +265,7 @@ describe("createContainerExec", () => {
 		vi.useFakeTimers();
 		const { child } = fakeChild();
 		const onTerminate = vi.fn();
-		const promise = createContainerExec("cid123", () => child, { onTerminate })("hang", "/work", {
+		const promise = createContainerExec("cid123", asSpawnFn(() => child), { onTerminate })("hang", "/work", {
 			onData: () => undefined,
 			timeout: 1000,
 		});
@@ -262,7 +278,7 @@ describe("createContainerExec", () => {
 	it("kills the child when the abort signal fires", async () => {
 		const { child, state } = fakeChild();
 		const controller = new AbortController();
-		const promise = createContainerExec("cid123", () => child)("long", "/work", {
+		const promise = createContainerExec("cid123", asSpawnFn(() => child))("long", "/work", {
 			onData: () => undefined,
 			signal: controller.signal,
 		});
@@ -310,7 +326,7 @@ describe("startContainer (unit, fake docker capture)", () => {
 			name: "issuepilot-run-1",
 			worktree: "D:\\proj\\work\\run-1",
 			capture,
-			spawnFn: () => child,
+			spawnFn: asSpawnFn(() => child),
 		});
 		expect(container.containerId).toBe("cid123");
 		expect(captures[0]).toEqual(dockerRunArgs("node:24-slim", "issuepilot-run-1", "D:\\proj\\work\\run-1"));
@@ -332,7 +348,7 @@ describe("startContainer (unit, fake docker capture)", () => {
 			name: "issuepilot-timeout",
 			worktree: "/worktree",
 			capture,
-			spawnFn: () => child,
+			spawnFn: asSpawnFn(() => child),
 		});
 		const promise = container.run(["hang"], { timeoutMs: 100 });
 		vi.advanceTimersByTime(101);
@@ -396,7 +412,7 @@ describe("startContainer (integration, real docker)", { skip: process.env.ISSUEP
 			await expect(readOperations.readFile(join(worktree, "src", "hello.ts"))).resolves.toEqual(Buffer.from(after));
 
 			// grep finds the edited line; paths come back repo-relative
-			const result = await grepTool.execute("t1", { pattern: "gamma" }, undefined, undefined, undefined);
+			const result = await grepTool.execute("t1", { pattern: "gamma" }, undefined, undefined, {} as never);
 			const text = (result.content as Array<{ type: string; text: string }>).at(0)?.text ?? "";
 			expect(text).toContain("src/hello.ts:1: const x = 'gamma';");
 
