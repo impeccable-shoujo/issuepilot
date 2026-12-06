@@ -293,10 +293,12 @@ container.
   reproduced, weaker models may still commit speculative fixes despite the
   fail-closed reproduction gate in the prompt. Measure per-model behavior with
   the eval harness (P3); stronger models follow the contract more reliably.
-- **Container image needs repo runtime deps.** The per-run container image
-  must already contain the repo's toolchain (node/python, project
-  dependencies); builds happen outside the run. Without `rg`, grep falls
-  back to `.gitignore`-unaware `grep -rn`.
+- **Container image and worktree dependencies.** The per-run image must hold
+  the repo's toolchain (node/python, project dependencies). Evidence runs in a
+  fresh snapshot of the clone, so dependencies must already be installed there
+  or installable by the suite; otherwise the run ends as `suite_not_runnable`
+  instead of opening a PR. Without `rg`, grep falls back to `.gitignore`-unaware
+  `grep -rn`.
 
 ## Roadmap
 
@@ -312,3 +314,6 @@ npm run check      # tsc --noEmit + biome lint
 npm run test:fast  # pure-logic tests (gate, diffguard, usage, runs, ssrf, outcome, prompt, webhook, queue, serve) — seconds
 npm test           # everything, including real-git/npm integration tests — minutes
 ```
+
+CI (`.github/workflows/ci.yml`) runs `check` + `test` on Node 24, plus the
+gated real-docker suite in a separate job.
