@@ -7,7 +7,7 @@
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { Agent } from "undici";
+import { Agent, fetch as undiciFetch } from "undici";
 import { extractTitle, htmlToText } from "./html-to-text.ts";
 import type { FetchDetails } from "./renderers.ts";
 import { fetchRenderers } from "./renderers.ts";
@@ -17,6 +17,9 @@ const DEFAULT_MAX_CHARS = 20000;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 15000;
 const USER_AGENT = "pi-web-tools/1.0";
+
+/** The response type of the undici fetch used here (not the global one). */
+type FetchResponse = Awaited<ReturnType<typeof undiciFetch>>;
 
 function isRedirect(status: number): boolean {
 	return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
@@ -31,19 +34,22 @@ function isRedirect(status: number): boolean {
 async function fetchFollowingRedirects(
 	startUrl: URL,
 	signal: AbortSignal,
-): Promise<{ response: Response; dispatcher: Agent }> {
+): Promise<{ response: FetchResponse; dispatcher: Agent }> {
 	let currentUrl = startUrl;
 	for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
 		const target = await assertSafeUrl(currentUrl.href);
 		const dispatcher = new Agent({ connect: { lookup: pinnedLookup(target.addresses) } });
-		let response: Response;
+		let response: FetchResponse;
 		try {
-			response = await fetch(target.url, {
+			// undici's own fetch, not the global one: the dispatcher below is
+			// built from this package's Agent, and mixing it with Node's bundled
+			// undici rejects the handler interface (UND_ERR_INVALID_ARG).
+			response = await undiciFetch(target.url, {
 				redirect: "manual",
 				signal,
 				headers: { "user-agent": USER_AGENT },
 				dispatcher,
-			} as RequestInit);
+			});
 		} catch (err) {
 			void dispatcher.close();
 			throw err;
@@ -62,7 +68,7 @@ async function fetchFollowingRedirects(
 }
 
 /** Read the response body as text, refusing bodies over MAX_BODY_BYTES. */
-async function readBodyCapped(response: Response): Promise<string> {
+async function readBodyCapped(response: FetchResponse): Promise<string> {
 	const contentLength = Number(response.headers.get("content-length") ?? "0");
 	if (contentLength > MAX_BODY_BYTES) {
 		throw new Error(

@@ -1,10 +1,21 @@
-/** Tests for the fetch tool: mocked HTTP with SSRF checks active via mocked DNS. */
+/** Tests for the fetch tool: mocked HTTP responses with SSRF checks active via mocked DNS. */
 
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { TextContent } from "@earendil-works/pi-ai";
 import { Agent } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchTool } from "../src/web-tools/fetch.ts";
+
+// The tool must use undici's own fetch (the dispatcher is built from this
+// package's Agent). Mocking the package export, rather than globalThis.fetch,
+// keeps the test honest: a regression back to the global fetch would hit the
+// network instead of these fakes.
+const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
+
+vi.mock("undici", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("undici")>();
+	return { ...actual, fetch: fetchMock };
+});
 
 function textOf(result: AgentToolResult<unknown>): string {
 	return result.content.find((item): item is TextContent => item.type === "text")?.text ?? "";
@@ -64,18 +75,13 @@ async function callFetch(params: { url: string; maxChars?: number }) {
 }
 
 afterEach(() => {
-	vi.unstubAllGlobals();
+	fetchMock.mockReset();
 });
 
 describe("fetch tool", () => {
 	it("converts an HTML page to text with title metadata", async () => {
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () =>
-				makeResponse(
-					"<html><head><title>Docs</title></head><body><h1>Guide</h1><p>Hello world</p></body></html>",
-				),
-			),
+		fetchMock.mockResolvedValueOnce(
+			makeResponse("<html><head><title>Docs</title></head><body><h1>Guide</h1><p>Hello world</p></body></html>"),
 		);
 		const result = await callFetch({ url: "https://example.com/docs" });
 		expect(result.isError).toBeUndefined();
@@ -90,41 +96,27 @@ describe("fetch tool", () => {
 	});
 
 	it("passes JSON through untouched and strips the BOM", async () => {
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () =>
-				makeResponse("\uFEFF{\"a\": 1}", { headers: { "content-type": "application/json" } }),
-			),
-		);
+		fetchMock.mockResolvedValueOnce(makeResponse("\uFEFF{\"a\": 1}", { headers: { "content-type": "application/json" } }));
 		const result = await callFetch({ url: "https://example.com/api" });
 		expect(textOf(result)).toBe('{"a": 1}');
 	});
 
 	it("rejects binary content types", async () => {
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () => makeResponse("", { headers: { "content-type": "image/png" } })),
-		);
+		fetchMock.mockResolvedValueOnce(makeResponse("", { headers: { "content-type": "image/png" } }));
 		const result = await callFetch({ url: "https://example.com/img.png" });
 		expect(result.isError).toBe(true);
 		expect(textOf(result)).toContain("Unsupported content type: image/png");
 	});
 
 	it("reports HTTP errors instead of retrying", async () => {
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () => makeResponse("nope", { status: 404, statusText: "Not Found" })),
-		);
+		fetchMock.mockResolvedValueOnce(makeResponse("nope", { status: 404, statusText: "Not Found" }));
 		const result = await callFetch({ url: "https://example.com/missing" });
 		expect(result.isError).toBe(true);
 		expect(textOf(result)).toBe("HTTP 404 Not Found: https://example.com/missing");
 	});
 
 	it("truncates long text at maxChars with a notice", async () => {
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () => makeResponse("x".repeat(600), { headers: { "content-type": "text/plain" } })),
-		);
+		fetchMock.mockResolvedValueOnce(makeResponse("x".repeat(600), { headers: { "content-type": "text/plain" } }));
 		const result = await callFetch({ url: "https://example.com/big", maxChars: 500 });
 		const text = textOf(result);
 		expect(result.structuredContent).toMatchObject({ truncated: true, charCount: 600 });
@@ -133,18 +125,14 @@ describe("fetch tool", () => {
 	});
 
 	it("follows redirects and checks each hop for private addresses", async () => {
-		const fetchMock = vi
-			.fn()
-			.mockResolvedValueOnce(
-				makeResponse("", {
-					status: 302,
-					statusText: "Found",
-					location: "https://private.example.com/secret",
-					url: "https://example.com/redirect",
-				}),
-			)
-			.mockResolvedValueOnce(makeResponse("<p>secret page</p>"));
-		vi.stubGlobal("fetch", fetchMock);
+		fetchMock.mockResolvedValueOnce(
+			makeResponse("", {
+				status: 302,
+				statusText: "Found",
+				location: "https://private.example.com/secret",
+				url: "https://example.com/redirect",
+			}),
+		);
 		const result = await callFetch({ url: "https://example.com/redirect" });
 		expect(result.isError).toBe(true);
 		expect(textOf(result)).toContain("private or reserved");
@@ -152,8 +140,7 @@ describe("fetch tool", () => {
 	});
 
 	it("follows safe redirects to the final content", async () => {
-		const fetchMock = vi
-			.fn()
+		fetchMock
 			.mockResolvedValueOnce(
 				makeResponse("", {
 					status: 301,
@@ -162,10 +149,7 @@ describe("fetch tool", () => {
 					url: "https://example.com/moved",
 				}),
 			)
-			.mockResolvedValueOnce(
-				makeResponse("<p>arrived</p>", { url: "https://example.com/final" }),
-			);
-		vi.stubGlobal("fetch", fetchMock);
+			.mockResolvedValueOnce(makeResponse("<p>arrived</p>", { url: "https://example.com/final" }));
 		const result = await callFetch({ url: "https://example.com/moved" });
 		expect(result.isError).toBeUndefined();
 		expect(textOf(result)).toContain("arrived");
@@ -173,13 +157,10 @@ describe("fetch tool", () => {
 	});
 
 	it("rejects bodies larger than the size limit declared by Content-Length", async () => {
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () =>
-				makeResponse("x", {
-					headers: { "content-type": "text/plain", "content-length": String(6 * 1024 * 1024) },
-				}),
-			),
+		fetchMock.mockResolvedValueOnce(
+			makeResponse("x", {
+				headers: { "content-type": "text/plain", "content-length": String(6 * 1024 * 1024) },
+			}),
 		);
 		const result = await callFetch({ url: "https://example.com/huge" });
 		expect(result.isError).toBe(true);
@@ -187,8 +168,6 @@ describe("fetch tool", () => {
 	});
 
 	it("blocks requests to private network addresses before any HTTP call", async () => {
-		const fetchMock = vi.fn();
-		vi.stubGlobal("fetch", fetchMock);
 		const result = await callFetch({ url: "http://127.0.0.1:8080/admin" });
 		expect(result.isError).toBe(true);
 		expect(textOf(result)).toContain("private or reserved");
@@ -196,14 +175,13 @@ describe("fetch tool", () => {
 	});
 
 	it("hands every HTTP call a dispatcher pinned to the verified addresses", async () => {
-		const fetchMock = vi.fn(async () => makeResponse("<p>ok</p>"));
-		vi.stubGlobal("fetch", fetchMock);
+		fetchMock.mockResolvedValueOnce(makeResponse("<p>ok</p>"));
 		const result = await callFetch({ url: "https://example.com/page" });
 		expect(result.isError).toBeUndefined();
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 		// The dispatcher pins the resolution result the guard validated, so a
 		// post-check rebind of the hostname cannot move the socket elsewhere.
-		const init = fetchMock.mock.calls[0][1] as { dispatcher?: { connect: { lookup: unknown } } };
+		const init = fetchMock.mock.calls[0]?.[1] as { dispatcher?: { connect: { lookup: unknown } } };
 		expect(init.dispatcher).toBeInstanceOf(Agent);
 	});
 });
