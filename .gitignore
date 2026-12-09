@@ -5,3 +5,4 @@ work/
 models.local.json
 *.log
 .env
+.workbuddy/

@@ -236,9 +236,31 @@ Every run writes one JSON file to `runs/` (gitignored): status
 (`pr_opened` / `failed` / `budget_exceeded`), failure category, session
 start/finish timestamps,
 token usage and cost, blocked commands, the PR link, the worker-rerun
-reproduction evidence, the worker-rerun test-suite evidence, and `baseCommit`
-— the commit the clone started from, which `issuepilot eval` uses as the
-replay baseline for historical issues.
+reproduction evidence, the worker-rerun test-suite evidence, the `git diff
+--stat` of the delivered fix, and `baseCommit`
+— the commit the clone started from, which `issuepilot replay` uses to
+redo a historical run at its exact baseline.
+
+## Replay
+
+Re-run a historical run at its recorded base commit — a dry run for fair
+A/B comparisons after changing the prompt, model, or budget:
+
+```bash
+issuepilot replay <run-id> [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 60]
+```
+
+The replay fetches the original `baseCommit` by SHA (so it can be far behind
+the default branch), runs the identical pipeline — same session, safety
+gate, and repro/suite verification — and prints a side-by-side report
+(verdict, diff stat, cost, tokens, model). It never comments, pushes, or
+opens a PR; `pr_opened` on a replay record means "the gates passed and a PR
+would have been opened", marked by `replayOf` and excluded from `eval` by
+default (`--include-replay` inspects them). Model precedence is
+`--model` > `ISSUEPILOT_MODEL` > the original run's model, so both "same
+config, new prompt" and "swap the model" comparisons work. Two caveats: the
+issue text is fetched live, so edits made after the original run are not
+replayed, and records without a `baseCommit` (early runs) cannot be replayed.
 
 ## Eval
 
@@ -246,7 +268,7 @@ Aggregate run records into quality metrics — PR open rate, failure mix,
 spend, per-model breakdown:
 
 ```bash
-issuepilot eval [--repo owner/repo] [--model provider/model-id] [--since YYYY-MM-DD]
+issuepilot eval [--repo owner/repo] [--model provider/model-id] [--since YYYY-MM-DD] [--include-replay]
 ```
 
 `infra_error` runs are excluded from the rates (worker plumbing failures say
@@ -264,10 +286,11 @@ pricing is missing.
 
 ```
 src/
-├── cli.ts            # `issuepilot run owner/repo#42` / `serve` / `eval`
+├── cli.ts            # `issuepilot run owner/repo#42` / `serve` / `eval` / `replay`
 ├── serve.ts          # webhook server: HMAC-verified deliveries -> serial queue -> runIssue
 ├── webhook.ts        # pure trigger logic: signature verification + labeled-issue decision
 ├── queue.ts          # in-process serial task queue with duplicate-trigger dedupe
+├── replay.ts         # replay run-id validation + side-by-side comparison report
 ├── worker.ts         # pipeline: clone -> session -> delivery; budget, events, run record
 ├── config.ts         # env + flag resolution, `owner/repo#42` parsing
 ├── runs.ts           # run record data layer (run writes, eval reads)
