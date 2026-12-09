@@ -15,6 +15,8 @@ function record(overrides: Partial<RunRecord>): RunRecord {
 		suiteEvidence: undefined,
 		baseCommit: undefined,
 		branch: undefined,
+		diffStat: undefined,
+		replayOf: undefined,
 		containerImage: undefined,
 		model: "prov/model-1",
 		phases: { startedAt: 0, finishedAt: 1 },
@@ -128,6 +130,15 @@ describe("eval filters", () => {
 		const since = parseSinceDate("2026-12-01");
 		expect(filterRunRecords(records, { since }).map((item) => item.id)).toEqual(["new-m1", "new-m2", "other-repo"]);
 		expect(filterRunRecords(records, { since, repo: "a/b", model: "m1" }).map((item) => item.id)).toEqual(["new-m1"]);
+	});
+
+	it("excludes replay records by default and restores them with includeReplay", () => {
+		const records = [
+			record({ id: "real", status: "pr_opened", failureCategory: undefined }),
+			record({ id: "dry", status: "pr_opened", failureCategory: undefined, replayOf: "real" }),
+		];
+		expect(filterRunRecords(records, {}).map((item) => item.id)).toEqual(["real"]);
+		expect(filterRunRecords(records, { includeReplay: true }).map((item) => item.id)).toEqual(["real", "dry"]);
 	});
 });
 

@@ -344,6 +344,26 @@ export async function createFixBranch(dir: string, branch: string): Promise<void
 	await run(["checkout", "-b", branch], { cwd: dir, token: undefined });
 }
 
+/**
+ * Fetch one historical commit and check it out. GitHub accepts fetch-by-SHA,
+ * so a replay can pin the original baseline even when it is far behind the
+ * shallow clone's depth. The credential helper keeps any token out of argv.
+ * Some servers (and shallow-clone edge cases) refuse shallow fetch-by-SHA;
+ * a full-depth fetch of the same SHA is the fallback before giving up.
+ */
+export async function fetchCommit(dir: string, sha: string, options: Partial<GitOptions> = {}): Promise<void> {
+	if (!/^[0-9a-f]{7,40}$/i.test(sha)) throw new Error(`invalid commit id: ${sha}`);
+	const opts: GitOptions = { token: undefined, ...options };
+	const auth = opts.token && (opts.protocol ?? "https") === "https" ? httpsPushConfig(opts.token) : undefined;
+	const env = auth ? { ...opts.env, ...auth.env } : opts.env;
+	try {
+		await run([...(auth?.args ?? []), "fetch", "--depth=1", "origin", sha], { ...opts, cwd: dir, env });
+	} catch {
+		await run([...(auth?.args ?? []), "fetch", "origin", sha], { ...opts, cwd: dir, env });
+	}
+	await checkoutCommit(dir, sha);
+}
+
 /** Check out an arbitrary commit (detached HEAD); the worktree must be clean. */
 export async function checkoutCommit(dir: string, sha: string): Promise<void> {
 	await sanitizeGitConfig(dir);

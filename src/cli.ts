@@ -5,10 +5,12 @@
  * - `issuepilot run owner/repo#42` — run the fix pipeline for one issue.
  * - `issuepilot serve` — webhook listener: labeled issues feed the pipeline.
  * - `issuepilot eval` — aggregate run records into quality metrics.
+ * - `issuepilot replay <run-id>` — dry-run a past run at its recorded base commit.
  */
 
 import { loadDotEnv, parseIssueRef, resolveConfig, resolveServeConfig } from "./config.ts";
 import { filterRunRecords, parseSinceDate, renderReport, summarizeRuns } from "./eval.ts";
+import { findRunRecord, renderReplayReport, validRunId } from "./replay.ts";
 import { readRunRecords } from "./runs.ts";
 import { startServe } from "./serve.ts";
 import { runIssue } from "./worker.ts";
@@ -25,7 +27,8 @@ interface RunFlags {
 const USAGE = `Usage:
   issuepilot run owner/repo#42 [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 60] [--exec-image image] [--allow-host-exec] [--no-comment]
   issuepilot serve [--port 8080] [--label issuepilot] [--exec-image image]
-  issuepilot eval [--repo owner/repo] [--model provider/model-id] [--since YYYY-MM-DD]
+  issuepilot eval [--repo owner/repo] [--model provider/model-id] [--since YYYY-MM-DD] [--include-replay]
+  issuepilot replay <run-id> [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 60] [--exec-image image] [--allow-host-exec]
 
 Environment:
   ISSUEPILOT_MODEL            provider/model-id (overridden by --model)
@@ -108,8 +111,8 @@ function parseRunFlags(argv: string[]): { ref: string; flags: RunFlags } | { err
 	return { ref: positional[0], flags };
 }
 
-function parseEvalFlags(argv: string[]): { repo?: string; model?: string; since?: number } | { error: string } {
-	const flags: { repo?: string; model?: string; since?: number } = {};
+function parseEvalFlags(argv: string[]): { repo?: string; model?: string; since?: number; includeReplay?: boolean } | { error: string } {
+	const flags: { repo?: string; model?: string; since?: number; includeReplay?: boolean } = {};
 	for (let index = 0; index < argv.length; index++) {
 		const arg = argv[index];
 		const value = argv[index + 1];
@@ -131,6 +134,9 @@ function parseEvalFlags(argv: string[]): { repo?: string; model?: string; since?
 				index++;
 				break;
 			}
+			case "--include-replay":
+				flags.includeReplay = true;
+				break;
 			default:
 				if (arg.startsWith("--")) return { error: `unknown flag: ${arg}` };
 				return { error: `unexpected argument: ${arg}` };
@@ -215,11 +221,122 @@ async function runEval(argv: string[]): Promise<number> {
 	return 0;
 }
 
+interface ReplayFlags {
+	model?: string;
+	budgetUsd?: number;
+	timeoutMinutes?: number;
+	execImage?: string;
+	allowHostExec?: boolean;
+}
+
+function parseReplayFlags(argv: string[]): { runId: string; flags: ReplayFlags } | { error: string } {
+	const positional = argv.filter((arg) => !arg.startsWith("--"));
+	if (positional.length !== 1) {
+		return { error: "expected exactly one run id, e.g. 20261206-002754-issue10-ifcsdf" };
+	}
+	const [runId] = positional;
+	if (!validRunId(runId)) {
+		return { error: `invalid run id "${runId}"` };
+	}
+	const flags: ReplayFlags = {};
+	for (let index = 0; index < argv.length; index++) {
+		const arg = argv[index];
+		const value = argv[index + 1];
+		switch (arg) {
+			case "--model":
+				if (!value) return { error: "--model requires a value" };
+				flags.model = value;
+				index++;
+				break;
+			case "--exec-image":
+				if (!value) return { error: "--exec-image requires a value" };
+				flags.execImage = value;
+				index++;
+				break;
+			case "--budget-usd": {
+				const parsed = Number(value);
+				if (!value || !Number.isFinite(parsed) || parsed <= 0) return { error: "--budget-usd requires a positive number" };
+				flags.budgetUsd = parsed;
+				index++;
+				break;
+			}
+			case "--timeout-minutes": {
+				const parsed = Number(value);
+				if (!value || !Number.isFinite(parsed) || parsed <= 0) return { error: "--timeout-minutes requires a positive number" };
+				flags.timeoutMinutes = parsed;
+				index++;
+				break;
+			}
+			case "--allow-host-exec":
+				flags.allowHostExec = true;
+				break;
+			default:
+				if (arg.startsWith("--")) return { error: `unknown flag: ${arg}` };
+		}
+	}
+	return { runId, flags };
+}
+
+/** `issuepilot replay <run-id>`: dry-run a past run at its recorded base commit. */
+async function runReplay(argv: string[]): Promise<number> {
+	const parsed = parseReplayFlags(argv);
+	if ("error" in parsed) {
+		console.error(`error: ${parsed.error}\n\n${USAGE}`);
+		return 1;
+	}
+	const runsDir = process.env.ISSUEPILOT_RUNS_DIR ?? "runs";
+	const original = findRunRecord(await readRunRecords(runsDir), parsed.runId);
+	if (!original) {
+		console.error(`error: no run record "${parsed.runId}" in ${runsDir}`);
+		return 1;
+	}
+	if (!original.baseCommit) {
+		console.error(`error: run ${parsed.runId} has no recorded baseCommit; it cannot be replayed`);
+		return 1;
+	}
+	if (!/^[0-9a-f]{7,40}$/i.test(original.baseCommit)) {
+		console.error(`error: run ${parsed.runId} has malformed baseCommit "${original.baseCommit}"`);
+		return 1;
+	}
+
+	// Model precedence: --model > ISSUEPILOT_MODEL > the original run's model,
+	// so "same config, new prompt" and "swap the model" both work.
+	let config: ReturnType<typeof resolveConfig>;
+	try {
+		config = resolveConfig({
+			repo: original.repo,
+			issue: original.issue,
+			model: parsed.flags.model ?? process.env.ISSUEPILOT_MODEL ?? original.model ?? undefined,
+			budgetUsd: parsed.flags.budgetUsd,
+			timeoutMinutes: parsed.flags.timeoutMinutes,
+			execImage: parsed.flags.execImage,
+			allowHostExec: parsed.flags.allowHostExec,
+			comment: false,
+		});
+	} catch (error) {
+		console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+		return 1;
+	}
+	config.replay = { of: original.id, baseCommit: original.baseCommit };
+
+	console.error(
+		`[issuepilot] replay ${original.id}: ${config.repo}#${config.issue} base=${original.baseCommit} model=${config.model ?? "(settings default)"} budget=$${config.budgetUsd} or ${config.budgetTokens} tokens`,
+	);
+	const result = await runIssue(config);
+
+	const { record } = result;
+	console.error(`[issuepilot] status=${record.status} cost=$${record.costUsd.toFixed(4)}${record.blockedCommands.length > 0 ? ` blocked=${record.blockedCommands.length}` : ""}`);
+	if (result.recordPath) console.error(`[issuepilot] run record: ${result.recordPath}`);
+	console.log(renderReplayReport(original, record));
+	return record.status === "pr_opened" ? 0 : 1;
+}
+
 async function main(argv: string[]): Promise<number> {
 	loadDotEnv();
 	const [command, ...rest] = argv;
 	if (command === "eval") return runEval(rest);
 	if (command === "serve") return runServe(rest);
+	if (command === "replay") return runReplay(rest);
 	if (command !== "run") {
 		console.error(USAGE);
 		return command === undefined || command === "--help" || command === "-h" ? 0 : 1;

@@ -24,6 +24,8 @@ function sampleRecord(): RunRecord {
 		reproEvidence: undefined,
 		suiteEvidence: undefined,
 		baseCommit: "abc123",
+		diffStat: undefined,
+		replayOf: undefined,
 		containerImage: undefined,
 		model: "anthropic/claude-sonnet-4-5",
 		phases: { startedAt: 1_000, finishedAt: 2_000 },

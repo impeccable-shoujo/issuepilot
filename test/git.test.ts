@@ -13,6 +13,7 @@ import {
 	commitFix,
 	createFixBranch,
 	defaultBranch,
+	fetchCommit,
 	headCommit,
 	httpsPushConfig,
 	pushBranch,
@@ -48,6 +49,7 @@ afterAll(async () => {
 });
 
 async function makeClone(): Promise<void> {
+	await rm(cloneDir, { recursive: true, force: true });
 	await exec("git", ["clone", originDir, cloneDir]);
 	await git(cloneDir, "config", "user.email", "test@example.com");
 	await git(cloneDir, "config", "user.name", "Test");
@@ -107,6 +109,23 @@ describe("clone config", () => {
 });
 
 describe("git plumbing", () => {
+	it("rejects malformed commit ids before touching git", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "issuepilot-fetch-"));
+		await expect(fetchCommit(dir, "../etc/passwd")).rejects.toThrow("invalid commit id");
+		await expect(fetchCommit(dir, "zzzz-not-hex")).rejects.toThrow("invalid commit id");
+		await expect(fetchCommit(dir, "abc12")).rejects.toThrow("invalid commit id");
+	});
+
+	it("fetches and checks out a historical commit by sha", async () => {
+		await makeClone();
+		const base = await captureBase(cloneDir);
+		await git(cloneDir, "commit", "--allow-empty", "-m", "advance head");
+		// fetch-by-SHA needs the server opt-in that GitHub ships by default
+		await git(originDir, "config", "uploadpack.allowAnySHA1InWant", "true");
+		await fetchCommit(cloneDir, base, { token: undefined });
+		expect(await captureBase(cloneDir)).toBe(base);
+	});
+
 	it("creates a fix branch and detects, commits changes", async () => {
 		await makeClone();
 		const base = await captureBase(cloneDir);

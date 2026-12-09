@@ -42,6 +42,12 @@ export interface RunConfig {
 	allowHostExec: boolean;
 	/** Post progress comments to the issue. */
 	comment: boolean;
+	/**
+	 * Dry-run replay of a past run: pin the recorded base commit and skip all
+	 * external side effects (issue comments, push, PR) so A/B comparisons are
+	 * fair and leave GitHub untouched.
+	 */
+	replay: { of: string; baseCommit: string } | undefined;
 }
 
 export const DEFAULT_BUDGET_USD = 0.5;
@@ -126,6 +132,7 @@ export function resolveConfig(options: {
 		execImage,
 		allowHostExec,
 		comment: options.comment ?? process.env.ISSUEPILOT_COMMENT !== "0",
+		replay: undefined,
 	};
 }
 

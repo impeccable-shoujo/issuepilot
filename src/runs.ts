@@ -80,6 +80,10 @@ export interface RunRecord {
 	baseCommit: string | undefined;
 	/** Branch the fix was pushed to. */
 	branch: string | undefined;
+	/** `git diff --stat` of the delivered fix, when the worker reached the change check. */
+	diffStat: string | undefined;
+	/** Set on dry-run records produced by `issuepilot replay`; names the source run. */
+	replayOf: string | undefined;
 	/** Docker image the agent bash ran in (per-run container isolation); undefined = host shell. */
 	containerImage: string | undefined;
 	model: string | undefined;

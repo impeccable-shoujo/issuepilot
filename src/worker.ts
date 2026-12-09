@@ -24,6 +24,7 @@ import {
 	createTrustedWorktree,
 	defaultBranch,
 	disposeEvidenceTrees,
+	fetchCommit,
 	githubRemoteUrl,
 	headCommit,
 	pushBranch,
@@ -85,6 +86,8 @@ export interface WorkerDeps {
 		/** Disposable fix/base snapshots for evidence reruns. */
 		createEvidenceTrees: typeof createEvidenceTrees;
 		disposeEvidenceTrees: typeof disposeEvidenceTrees;
+		/** Fetch and check out a historical baseline for `replay`. */
+		fetchCommit: typeof fetchCommit;
 	};
 	/** Worker-side reproduction rerun; injectable so tests run without git or node scripts. */
 	verifyReproduction: (options: Parameters<typeof verifyReproduction>[0]) => Promise<ReproVerification>;
@@ -128,6 +131,7 @@ export const DEFAULT_DEPS: WorkerDeps = {
 		addedFiles,
 		createEvidenceTrees,
 		disposeEvidenceTrees,
+		fetchCommit,
 	},
 	verifyReproduction,
 	verifySuite,
@@ -208,6 +212,8 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		suiteEvidence: undefined,
 		baseCommit: undefined,
 		branch: undefined,
+		diffStat: undefined,
+		replayOf: config.replay?.of,
 		containerImage: undefined,
 		model: config.model,
 		phases: { startedAt, finishedAt: undefined },
@@ -246,11 +252,13 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 	};
 
 	// Claim the issue: self-assign plus a plan comment, so taking the job is visible.
-	// Assignment failure must not abort the run.
-	try {
-		await client.assignToIssue(config.issue, await client.selfLogin());
-	} catch (error) {
-		console.error(`[issuepilot] failed to self-assign issue: ${error instanceof Error ? error.message : error}`);
+	// Assignment failure must not abort the run. A replay never touches GitHub.
+	if (!config.replay) {
+		try {
+			await client.assignToIssue(config.issue, await client.selfLogin());
+		} catch (error) {
+			console.error(`[issuepilot] failed to self-assign issue: ${error instanceof Error ? error.message : error}`);
+		}
 	}
 	await comment(
 		`IssuePilot claimed this issue (run \`${record.id}\`).\n\nPlan:\n${CLAIM_PLAN}\n\nA draft PR or a failure report will follow in this thread.`,
@@ -267,6 +275,15 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			protocol: config.gitProtocol,
 			timeoutMs: Math.max(1, remainingMs()),
 		});
+		if (config.replay) {
+			// A/B fairness: the original run's exact base commit, not today's
+			// default branch. Fetch by SHA works past the clone's shallow depth.
+			await deps.git.fetchCommit(worktree, config.replay.baseCommit, {
+				token: config.githubToken,
+				protocol: config.gitProtocol,
+				timeoutMs: Math.max(1, remainingMs()),
+			});
+		}
 		// Deterministic branch name: a rerun force-updates the same remote
 		// branch (and its open PR) instead of leaving dead branches behind.
 		const branch = `issuepilot/issue-${config.issue}`;
@@ -381,6 +398,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		await deps.git.applyAgentChanges({ sourceWorktree: worktree, targetWorktree: trustedWorktree, base });
 
 		const changes = await deps.git.collectChanges(trustedWorktree, base);
+		record.diffStat = changes.stat;
 		if (!changes.dirty) {
 			const result = await finish("Agent reported FIXED but the worktree has no changes.", "no_changes");
 			await comment("IssuePilot stopped: it reported success but produced no changes. No PR was opened.");
@@ -469,6 +487,16 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 				"Wall-clock timeout reached before pushing the fix; no PR opened.",
 				"IssuePilot stopped: the run's wall-clock cap was reached before the fix was pushed. No PR was opened.",
 			);
+		}
+		if (config.replay) {
+			// The gates all passed; the verdict is comparable to a real run's
+			// pr_opened, but nothing is pushed, commented on, or opened.
+			record.status = "pr_opened";
+			const result = await finish(
+				"Replay verdict: fix passed all gates and would open a draft PR (dry run; no PR opened).",
+				undefined,
+			);
+			return result;
 		}
 		if (config.gitProtocol === "https" && !config.githubToken) {
 			throw new Error("GITHUB_TOKEN is required to push over https; set it or use ISSUEPILOT_GIT_PROTOCOL=ssh");

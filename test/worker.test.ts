@@ -89,6 +89,9 @@ function makeDeps(options: {
 				calls.git.push(`clone ${repo} ${dir}`);
 			},
 			captureBase: async () => "base-sha",
+			fetchCommit: async (_dir, sha) => {
+				calls.git.push(`fetch ${sha}`);
+			},
 			createFixBranch: async (_dir, branch) => {
 				calls.git.push(`branch ${branch}`);
 			},
@@ -172,6 +175,64 @@ function makeDeps(options: {
 	};
 	return { deps, calls };
 }
+
+describe("replay pipeline", () => {
+	it("pins the recorded base commit before branching and performs zero external side effects", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
+		config.replay = { of: "orig-run", baseCommit: "deadbee" };
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("pr_opened");
+		expect(result.record.replayOf).toBe("orig-run");
+		expect(result.record.diffStat).toBe(" src/x.ts | 2 +");
+		expect(result.record.prUrl).toBeUndefined();
+		expect(result.prUrl).toBeUndefined();
+		// The baseline is fetched after the clone and before the fix branch.
+		const fetchIndex = calls.git.indexOf("fetch deadbee");
+		expect(fetchIndex).toBeGreaterThan(calls.git.findIndex((entry) => entry.startsWith("clone")));
+		expect(calls.git.indexOf("branch issuepilot/issue-42")).toBeGreaterThan(fetchIndex);
+		// Dry run: nothing leaves the machine.
+		expect(calls.git.some((entry) => entry.startsWith("push"))).toBe(false);
+		expect(calls.prs.length).toBe(0);
+		expect(calls.comments.length).toBe(0);
+		expect(calls.git.some((entry) => entry.startsWith("assign"))).toBe(false);
+	});
+
+	it("replays a failing verdict without opening a PR", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("RESULT: CANNOT_REPRODUCE no failing test")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: false, stat: "" } });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
+		config.replay = { of: "orig-run", baseCommit: "deadbee" };
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("failed");
+		expect(result.record.failureCategory).toBe("cannot_reproduce");
+		expect(result.record.replayOf).toBe("orig-run");
+		expect(calls.prs.length).toBe(0);
+		expect(calls.comments.length).toBe(0);
+	});
+
+	it("leaves ordinary runs untouched when no replay marker is set", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: true });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.replayOf).toBeUndefined();
+		expect(result.record.diffStat).toBe(" src/x.ts | 2 +");
+		expect(calls.git.some((entry) => entry.startsWith("fetch"))).toBe(false);
+		expect(calls.prs.length).toBe(1);
+		expect(calls.git.some((entry) => entry.startsWith("push issuepilot/issue-42"))).toBe(true);
+	});
+});
 
 const _gateState: SafetyGateState = { blocked: [] };
 

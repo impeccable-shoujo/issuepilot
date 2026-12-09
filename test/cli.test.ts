@@ -33,6 +33,53 @@ describe("cli entry", () => {
 		expect(code).toBe(0);
 		expect(stderr).toContain("Usage:");
 		expect(stderr).toContain("issuepilot run owner/repo#42");
+		expect(stderr).toContain("issuepilot replay <run-id>");
+	}, 120_000);
+
+	// Spawning `node src/cli.ts` loads the whole worker graph (pi SDK); under
+	// full-suite parallel load the cold start can far exceed the global 30s.
+	it("rejects malformed run ids with a nonzero exit code", async () => {
+		const { code, stderr } = await new Promise<{ code: number; stderr: string }>((resolve) => {
+			const _child = execFile("node", ["src/cli.ts", "replay", "a..b"], { cwd: root, windowsHide: true }, (error, _stdout, stderr) => {
+				resolve({ code: error && typeof error.code === "number" ? error.code : error ? 1 : 0, stderr });
+			});
+		});
+		expect(code).toBe(1);
+		expect(stderr).toContain("invalid run id");
+	}, 120_000);
+
+	it("refuses to replay a record without a recorded base commit", async () => {
+		const { mkdtemp, writeFile } = await import("node:fs/promises");
+		const { tmpdir } = await import("node:os");
+		const runsDir = await mkdtemp(join(tmpdir(), "issuepilot-cli-replay-"));
+		await writeFile(
+			join(runsDir, "20261201-000000-issue1-nobase.json"),
+			// schemaVersion skips the legacy migration, which requires a full record.
+			JSON.stringify({ schemaVersion: 1, id: "20261201-000000-issue1-nobase", repo: "owner/repo", issue: 1, status: "failed" }),
+			"utf8",
+		);
+		const { code, stderr } = await new Promise<{ code: number; stderr: string }>((resolve) => {
+			const env = { ...process.env, ISSUEPILOT_RUNS_DIR: runsDir };
+			const _child = execFile("node", ["src/cli.ts", "replay", "20261201-000000-issue1-nobase"], { cwd: root, env, windowsHide: true }, (error, _stdout, stderr) => {
+				resolve({ code: error && typeof error.code === "number" ? error.code : error ? 1 : 0, stderr });
+			});
+		});
+		expect(code).toBe(1);
+		expect(stderr).toContain("no recorded baseCommit");
+	}, 120_000);
+
+	it("reports a missing run record with a nonzero exit code", async () => {
+		const { mkdtemp } = await import("node:fs/promises");
+		const { tmpdir } = await import("node:os");
+		const runsDir = await mkdtemp(join(tmpdir(), "issuepilot-cli-replay-"));
+		const { code, stderr } = await new Promise<{ code: number; stderr: string }>((resolve) => {
+			const env = { ...process.env, ISSUEPILOT_RUNS_DIR: runsDir };
+			const _child = execFile("node", ["src/cli.ts", "replay", "20261201-000000-issue1-none"], { cwd: root, env, windowsHide: true }, (error, _stdout, stderr) => {
+				resolve({ code: error && typeof error.code === "number" ? error.code : error ? 1 : 0, stderr });
+			});
+		});
+		expect(code).toBe(1);
+		expect(stderr).toContain("no run record");
 	}, 120_000);
 
 	// Spawning `node src/cli.ts` loads the whole worker graph (pi SDK); under

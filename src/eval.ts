@@ -50,13 +50,18 @@ export function parseSinceDate(value: string): number | undefined {
 	return date.getTime();
 }
 
-/** Apply the eval command's filters. `since` is epoch ms from `parseSinceDate`. */
+/**
+ * Apply the eval command's filters. `since` is epoch ms from `parseSinceDate`.
+ * Replay records are excluded by default: a dry run would double-count the
+ * same issue and bias rates when comparing prompt or model changes.
+ */
 export function filterRunRecords(
 	records: RunRecord[],
-	filters: { repo?: string; model?: string; since?: number },
+	filters: { repo?: string; model?: string; since?: number; includeReplay?: boolean },
 ): RunRecord[] {
 	return records.filter(
 		(record) =>
+			(filters.includeReplay || !record.replayOf) &&
 			(!filters.repo || record.repo === filters.repo) &&
 			(!filters.model || record.model === filters.model) &&
 			(filters.since === undefined || record.phases.startedAt >= filters.since),
