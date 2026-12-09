@@ -13,6 +13,7 @@ import {
 	createReadToolDefinition,
 	createWriteToolDefinition,
 	DefaultResourceLoader,
+	type ExtensionAPI,
 	getAgentDir,
 	type InlineExtension,
 	ModelRuntime,
@@ -50,15 +51,16 @@ export interface ContainerRuntime {
 }
 
 /**
- * Tool wiring: when a container runtime is provided, the built-in file tools
- * (bash, read, edit, write, grep) are swapped for twins with identical schemas
- * whose operations execute inside the container — the agent sees the same
- * tools while every byte it touches stays on the container side of the mount.
+ * Tool wiring: twin tools with identical schemas whose operations execute in
+ * the configured backend — the container when isolated, otherwise the host
+ * shell with worker secrets stripped. The twins are registered through an
+ * inline extension: pi overrides built-in tools when an extension registers
+ * the same name, while `excludeTools` would filter the twins out too.
  */
-export function resolveToolWiring(
-	cwd: string,
-	containerRuntime: ContainerRuntime | undefined,
-): { tools: string[]; excludeTools: string[] | undefined; customTools: ToolDefinition[] | undefined } {
+export function resolveToolWiring(cwd: string, containerRuntime: ContainerRuntime | undefined): {
+	tools: string[];
+	overrides: ToolDefinition[];
+} {
 	if (!containerRuntime) {
 		// Host mode uses the SDK's own shell backend, with worker secrets
 		// stripped from the environment it hands to every command.
@@ -66,10 +68,8 @@ export function resolveToolWiring(
 		const exec: BashOperations["exec"] = (command, directory, options) =>
 			localBash.exec(command, directory, { ...options, env: agentSafeEnv(options.env ?? process.env) });
 		const bash = createBashToolDefinition(cwd, { operations: { exec } }) as unknown as ToolDefinition;
-		return { tools: [...TOOL_SET], excludeTools: ["bash"], customTools: [bash] };
+		return { tools: [...TOOL_SET], overrides: [bash] };
 	}
-	// The custom tool definitions are the SDK's own; the loose ToolDefinition
-	// shape only erases their concrete schema/details generics.
 	const fileTools = createContainerFileTools(containerRuntime, cwd);
 	const bash = createBashToolDefinition(cwd, { operations: { exec: containerRuntime.exec } }) as unknown as ToolDefinition;
 	const read = createReadToolDefinition(cwd, { operations: fileTools.readOperations }) as unknown as ToolDefinition;
@@ -77,9 +77,16 @@ export function resolveToolWiring(
 	const write = createWriteToolDefinition(cwd, { operations: fileTools.writeOperations }) as unknown as ToolDefinition;
 	return {
 		tools: [...TOOL_SET],
-		excludeTools: ["bash", "read", "edit", "write", "grep"],
-		customTools: [bash, read, edit, write, fileTools.grepTool as unknown as ToolDefinition],
+		overrides: [bash, read, edit, write, fileTools.grepTool as unknown as ToolDefinition],
 	};
+}
+
+/** Inline extension registering the tool twins; same-name registration overrides pi's built-ins. */
+function toolOverrideExtension(overrides: ToolDefinition[]): InlineExtension {
+	const factory = (pi: ExtensionAPI) => {
+		for (const tool of overrides) pi.registerTool(tool);
+	};
+	return { name: "issuepilot-tool-overrides", factory, hidden: true };
 }
 
 /** Parse a `provider/model-id` string into provider and id. */
@@ -104,7 +111,12 @@ export async function createFixSession(options: {
 }): Promise<CreatedSession> {
 	const { cwd, config, issue, gateState, containerRuntime } = options;
 
-	const extensions: InlineExtension[] = [safetyGateExtension(gateState), { name: "issuepilot-web-tools", factory: webToolsExtension, hidden: true }];
+	const wiring = resolveToolWiring(cwd, containerRuntime);
+	const extensions: InlineExtension[] = [
+		safetyGateExtension(gateState),
+		toolOverrideExtension(wiring.overrides),
+		{ name: "issuepilot-web-tools", factory: webToolsExtension, hidden: true },
+	];
 
 	const resourceLoader = new DefaultResourceLoader({
 		cwd,
@@ -136,15 +148,12 @@ export async function createFixSession(options: {
 		retry: { enabled: true, maxRetries: 2 },
 	});
 
-	const wiring = resolveToolWiring(cwd, containerRuntime);
 	const { session } = await createAgentSession({
 		cwd,
 		agentDir: getAgentDir(),
 		model,
 		modelRuntime,
 		tools: wiring.tools,
-		excludeTools: wiring.excludeTools,
-		customTools: wiring.customTools,
 		thinkingLevel: config.thinkingLevel,
 		resourceLoader,
 		sessionManager: SessionManager.inMemory(cwd),

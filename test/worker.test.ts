@@ -264,20 +264,19 @@ beforeEach(() => {
 });
 
 describe("container tool wiring", () => {
-	it("swaps every file tool for a container-backed twin when a runtime is provided", async () => {
+	it("swaps every file tool for a container-backed twin via same-name extension overrides", async () => {
 		const { resolveToolWiring } = await import("../src/agent/session.ts");
 		const plain = resolveToolWiring("C:\\work", undefined);
-		expect(plain.excludeTools).toEqual(["bash"]);
-		expect(plain.customTools?.map((tool) => (tool as { name: string }).name)).toEqual(["bash"]);
 		expect(plain.tools).toContain("bash");
+		expect(plain.overrides.map((tool) => (tool as { name: string }).name)).toEqual(["bash"]);
 
 		const contained = resolveToolWiring("C:\\work", {
 			exec: async () => ({ exitCode: 0 }),
 			run: async () => ({ exitCode: 0, stdout: Buffer.alloc(0), stderr: "" }),
 			searchTool: "grep",
 		});
-		expect(contained.excludeTools).toEqual(["bash", "read", "edit", "write", "grep"]);
-		expect(contained.customTools?.map((tool) => (tool as { name: string }).name)).toEqual(["bash", "read", "edit", "write", "grep"]);
+		expect(contained.tools).toContain("bash");
+		expect(contained.overrides.map((tool) => (tool as { name: string }).name)).toEqual(["bash", "read", "edit", "write", "grep"]);
 	});
 });
 
