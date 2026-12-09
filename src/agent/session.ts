@@ -4,6 +4,8 @@
  * system prompt, and the model/auth runtime.
  */
 
+import { existsSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import {
 	createAgentSession,
@@ -40,6 +42,43 @@ export interface CreatedSession {
 const TOOL_SET = ["read", "bash", "edit", "write", "grep", "todo"] as const;
 
 /**
+ * Best bash for host-mode sessions on Windows, or undefined to let pi resolve.
+ * pi's own search only knows Program Files and then takes whatever bash.exe is
+ * first on PATH — on WSL machines that is the WindowsApps shim, and its UTF-16
+ * diagnostics pollute every command's output. Prefer an explicit override, then
+ * Git Bash in common install locations (including per-user installs and custom
+ * drives derived from the Git on PATH), then a PATH bash.exe that is not a WSL shim.
+ */
+export function resolveHostShellPath(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	if (process.platform !== "win32") return undefined;
+	const override = env.ISSUEPILOT_SHELL_PATH;
+	if (override && existsSync(override)) return override;
+	const bundledBash = (gitRoot: string) => join(gitRoot, "bin", "bash.exe");
+	const roots: string[] = [];
+	if (env.ProgramFiles) roots.push(env.ProgramFiles);
+	if (env["ProgramFiles(x86)"]) roots.push(env["ProgramFiles(x86)"]);
+	if (env.LocalAppData) roots.push(join(env.LocalAppData, "Programs"));
+	for (const root of roots) {
+		const candidate = bundledBash(join(root, "Git"));
+		if (existsSync(candidate)) return candidate;
+	}
+	const pathDirs = (env.PATH ?? env.Path ?? "").split(delimiter).filter(Boolean);
+	for (const dir of pathDirs) {
+		if (!existsSync(join(dir, "git.exe"))) continue;
+		const root = dir.toLowerCase().endsWith("\\cmd") ? dirname(dir) : dir;
+		const candidate = bundledBash(root);
+		if (existsSync(candidate)) return candidate;
+	}
+	for (const dir of pathDirs) {
+		const lower = dir.toLowerCase();
+		if (lower.includes("\\windows") || lower.includes("\\windowsapps")) continue;
+		const candidate = join(dir, "bash.exe");
+		if (existsSync(candidate)) return candidate;
+	}
+	return undefined;
+}
+
+/**
  * The container surface the session's tools run through. `exec` backs the
  * bash twin; `run` backs the file operations and search; `searchTool` says
  * which search binary the image ships.
@@ -64,7 +103,8 @@ export function resolveToolWiring(cwd: string, containerRuntime: ContainerRuntim
 	if (!containerRuntime) {
 		// Host mode uses the SDK's own shell backend, with worker secrets
 		// stripped from the environment it hands to every command.
-		const localBash = createLocalBashOperations();
+		const shellPath = resolveHostShellPath();
+		const localBash = createLocalBashOperations(shellPath ? { shellPath } : undefined);
 		const exec: BashOperations["exec"] = (command, directory, options) =>
 			localBash.exec(command, directory, { ...options, env: agentSafeEnv(options.env ?? process.env) });
 		const bash = createBashToolDefinition(cwd, { operations: { exec } }) as unknown as ToolDefinition;

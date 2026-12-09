@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { agentSafeEnv, resolveConfig } from "../src/config.ts";
 import type { SuiteEvidence } from "../src/runs.ts";
@@ -175,6 +175,57 @@ function makeDeps(options: {
 	};
 	return { deps, calls };
 }
+
+describe("host shell resolution", () => {
+	const onWindows = process.platform === "win32";
+
+	it.skipIf(!onWindows)("prefers the ISSUEPILOT_SHELL_PATH override", async () => {
+		const { resolveHostShellPath } = await import("../src/agent/session.ts");
+		const shell = join(tempRoot, "custom-shell.exe");
+		await writeFile(shell, "");
+		expect(resolveHostShellPath({ ISSUEPILOT_SHELL_PATH: shell })).toBe(shell);
+	});
+
+	it.skipIf(!onWindows)("resolves Git Bash from ProgramFiles-style roots", async () => {
+		const { resolveHostShellPath } = await import("../src/agent/session.ts");
+		const gitBash = join(tempRoot, "pf", "Git", "bin", "bash.exe");
+		await mkdir(dirname(gitBash), { recursive: true });
+		await writeFile(gitBash, "");
+		expect(resolveHostShellPath({ ProgramFiles: join(tempRoot, "pf"), PATH: "" })).toBe(gitBash);
+	});
+
+	it.skipIf(!onWindows)("derives the bundled bash from the Git installation on PATH", async () => {
+		const { resolveHostShellPath } = await import("../src/agent/session.ts");
+		const gitCmd = join(tempRoot, "gitroot", "cmd");
+		const gitBash = join(tempRoot, "gitroot", "bin", "bash.exe");
+		await mkdir(gitCmd, { recursive: true });
+		await mkdir(dirname(gitBash), { recursive: true });
+		await writeFile(join(gitCmd, "git.exe"), "");
+		await writeFile(gitBash, "");
+		expect(resolveHostShellPath({ PATH: `C:\\Windows\\System32;${gitCmd}` })).toBe(gitBash);
+	});
+
+	it.skipIf(!onWindows)("skips WSL shims when scanning PATH for bash.exe", async () => {
+		const { resolveHostShellPath } = await import("../src/agent/session.ts");
+		const shimDir = join(tempRoot, "WindowsApps");
+		const realDir = join(tempRoot, "realbash");
+		await mkdir(shimDir, { recursive: true });
+		await mkdir(realDir, { recursive: true });
+		await writeFile(join(shimDir, "bash.exe"), "");
+		await writeFile(join(realDir, "bash.exe"), "");
+		expect(resolveHostShellPath({ PATH: `C:\\Windows\\System32;${shimDir};${realDir}` })).toBe(join(realDir, "bash.exe"));
+	});
+
+	it.skipIf(!onWindows)("returns undefined when only WSL shims are on PATH", async () => {
+		const { resolveHostShellPath } = await import("../src/agent/session.ts");
+		expect(resolveHostShellPath({ PATH: "C:\\Windows\\System32" })).toBeUndefined();
+	});
+
+	it.skipIf(onWindows)("lets pi resolve on non-Windows platforms", async () => {
+		const { resolveHostShellPath } = await import("../src/agent/session.ts");
+		expect(resolveHostShellPath()).toBeUndefined();
+	});
+});
 
 describe("replay pipeline", () => {
 	it("pins the recorded base commit before branching and performs zero external side effects", async () => {
