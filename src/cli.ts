@@ -57,6 +57,8 @@ Environment:
                               dependencies (e.g. node:24-slim + project deps)
   ISSUEPILOT_ALLOW_HOST_EXEC  set to 1 to allow \`run\` without a container image
                               (untrusted issue content then runs as the worker user)
+  ISSUEPILOT_SHELL_PATH       explicit bash.exe for host-mode commands on Windows
+                              (auto-detected Git Bash otherwise)
   ISSUEPILOT_WEBHOOK_SECRET   required for \`serve\`: webhook deliveries are
                               HMAC-verified against this shared secret
   ISSUEPILOT_WEBHOOK_PORT     port for \`serve\` (default 8080)
@@ -64,8 +66,28 @@ Environment:
                               (default: issuepilot)
   GITHUB_TOKEN                token used for issue comments, push, and PR creation`;
 
+const VALUE_FLAGS = new Set(["--model", "--exec-image", "--budget-usd", "--timeout-minutes"]);
+
+/**
+ * Positional arguments only, skipping values consumed by known value-taking
+ * flags. A plain `!arg.startsWith("--")` filter would treat `provider/model`
+ * in `--model provider/model` as a second positional argument.
+ */
+function positionalArgs(argv: string[], valueFlags: ReadonlySet<string> = VALUE_FLAGS): string[] {
+	const positional: string[] = [];
+	for (let index = 0; index < argv.length; index++) {
+		const arg = argv[index];
+		if (arg.startsWith("--")) {
+			if (valueFlags.has(arg)) index++;
+			continue;
+		}
+		positional.push(arg);
+	}
+	return positional;
+}
+
 function parseRunFlags(argv: string[]): { ref: string; flags: RunFlags } | { error: string } {
-	const positional = argv.filter((arg) => !arg.startsWith("--"));
+	const positional = positionalArgs(argv);
 	if (positional.length !== 1) {
 		return { error: "expected exactly one issue reference, e.g. owner/repo#42" };
 	}
@@ -230,7 +252,7 @@ interface ReplayFlags {
 }
 
 function parseReplayFlags(argv: string[]): { runId: string; flags: ReplayFlags } | { error: string } {
-	const positional = argv.filter((arg) => !arg.startsWith("--"));
+	const positional = positionalArgs(argv);
 	if (positional.length !== 1) {
 		return { error: "expected exactly one run id, e.g. 20261206-002754-issue10-ifcsdf" };
 	}

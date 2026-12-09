@@ -68,6 +68,62 @@ describe("cli entry", () => {
 		expect(stderr).toContain("no recorded baseCommit");
 	}, 120_000);
 
+	it("does not treat run value-flag values as positional arguments", async () => {
+		const { code, stderr } = await new Promise<{ code: number; stderr: string }>((resolve) => {
+			const _child = execFile(
+				"node",
+				[
+					"src/cli.ts",
+					"run",
+					"not-an-issue",
+					"--model",
+					"provider/model",
+					"--budget-usd",
+					"0.1",
+					"--timeout-minutes",
+					"5",
+					"--exec-image",
+					"node:24-slim",
+				],
+				{ cwd: root, windowsHide: true },
+				(error, _stdout, stderr) => {
+					resolve({ code: error && typeof error.code === "number" ? error.code : error ? 1 : 0, stderr });
+				},
+			);
+		});
+		expect(code).toBe(1);
+		expect(stderr).toContain("invalid issue reference");
+		expect(stderr).not.toContain("expected exactly one issue reference");
+	}, 120_000);
+
+	it("does not treat replay value-flag values as positional arguments", async () => {
+		const { code, stderr } = await new Promise<{ code: number; stderr: string }>((resolve) => {
+			const _child = execFile(
+				"node",
+				[
+					"src/cli.ts",
+					"replay",
+					"a..b",
+					"--model",
+					"provider/model",
+					"--budget-usd",
+					"0.1",
+					"--timeout-minutes",
+					"5",
+					"--exec-image",
+					"node:24-slim",
+				],
+				{ cwd: root, windowsHide: true },
+				(error, _stdout, stderr) => {
+					resolve({ code: error && typeof error.code === "number" ? error.code : error ? 1 : 0, stderr });
+				},
+			);
+		});
+		expect(code).toBe(1);
+		expect(stderr).toContain("invalid run id");
+		expect(stderr).not.toContain("expected exactly one run id");
+	}, 120_000);
+
 	it("reports a missing run record with a nonzero exit code", async () => {
 		const { mkdtemp } = await import("node:fs/promises");
 		const { tmpdir } = await import("node:os");

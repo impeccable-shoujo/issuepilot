@@ -140,6 +140,7 @@ placeholders stay unset.
 | `ISSUEPILOT_GIT_PROTOCOL` | `https` (`ssh` uses local keys) | Transport for clone and push |
 | `ISSUEPILOT_EXEC_IMAGE` | required (`run` and `serve`) | Docker image for per-run full-session isolation: every agent tool (bash, read, edit, write, grep) and the repro/suite reruns execute inside a container with the worktree mounted. `run` may opt out with `--allow-host-exec` |
 | `ISSUEPILOT_ALLOW_HOST_EXEC` | unset | Set to `1` to allow `run` without a container image; untrusted issue content then runs as the worker user |
+| `ISSUEPILOT_SHELL_PATH` | auto-detected on Windows | Explicit `bash.exe` for host-mode commands; use when Git Bash lives in a custom location and pi would otherwise pick the WSL shim |
 | `ISSUEPILOT_WEBHOOK_SECRET` | unset (required for `serve`) | Shared secret webhook deliveries are HMAC-verified against; the trust anchor of the trigger |
 | `ISSUEPILOT_WEBHOOK_PORT` | `8080` | Port for `issuepilot serve` |
 | `ISSUEPILOT_TRIGGER_LABEL` | `issuepilot` | Issue label that triggers a run in `serve` |
@@ -247,7 +248,7 @@ Re-run a historical run at its recorded base commit — a dry run for fair
 A/B comparisons after changing the prompt, model, or budget:
 
 ```bash
-issuepilot replay <run-id> [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 60]
+issuepilot replay <run-id> [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 60] [--exec-image image] [--allow-host-exec]
 ```
 
 The replay fetches the original `baseCommit` by SHA (so it can be far behind
