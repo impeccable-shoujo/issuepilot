@@ -463,7 +463,7 @@ ISSUEPILOT_REPO_MAP=1 ISSUEPILOT_REPO_MAP_MODE=prompt issuepilot replay <run-id>
 - [x] 阶段 1：显式 context 文件（路径校验 + 上限截断 + 三态日志 + `contextFileChars` + 测试）
 - [x] 阶段 2：run 内 scratchpad（独立读写工具 + 提交排除 + 专项测试）
 - [x] 阶段 3 前置迁移：issue 文本与编号移出 system prompt（单独提交 + 全量测试）
-- [ ] 阶段 3：repo map（确定性生成器 + lazy `repo_map` 工具 + prompt 注入变体）
+- [x] 阶段 3：repo map（确定性生成器 + lazy `repo_map` 工具 + prompt 注入变体）
 - [ ] 配对 A/B 评估（中等规模公共仓库 + 小仓库对照，分解指标 + 中位数）
 - [ ] 阶段 4：成功修复记忆（opt-in，A/B 证明不提高错误修复率后才考虑）
 

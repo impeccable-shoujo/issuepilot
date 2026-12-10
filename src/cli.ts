@@ -54,6 +54,11 @@ Environment:
   ISSUEPILOT_SCRATCHPAD      set to 1 to give the agent a run-internal
                               scratchpad (.issuepilot/notes.md) that survives
                               compaction and is never committed
+  ISSUEPILOT_REPO_MAP        set to 1 to generate a deterministic, path-level
+                              repo map per run (lazy repo_map tool, default off)
+  ISSUEPILOT_REPO_MAP_MODE   tool (default) or prompt (system-prompt injection;
+                              A/B variant)
+  ISSUEPILOT_REPO_MAP_MAX_CHARS  character cap for the map text (default 6000)
   ISSUEPILOT_COMMENT          set to 0 to stop posting progress comments
   ISSUEPILOT_GIT_PROTOCOL     https (default) or ssh, for clone and push
   ISSUEPILOT_EXEC_IMAGE       Docker image for per-run container isolation: the

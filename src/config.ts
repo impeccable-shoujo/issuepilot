@@ -2,6 +2,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
+import { DEFAULT_REPO_MAP_MAX_CHARS } from "./repo-map.ts";
 
 export interface RunConfig {
 	/** Repository in `owner/repo` form. */
@@ -34,6 +35,12 @@ export interface RunConfig {
 	contextMaxChars: number;
 	/** Run-internal scratchpad (`.issuepilot/notes.md`) with read/write tools; off by default. */
 	scratchpad: boolean;
+	/** Deterministic repo map generated per run; off by default. */
+	repoMap: boolean;
+	/** Delivery mode for the repo map: lazy tool (default) or system-prompt injection (A/B variant). */
+	repoMapMode: "tool" | "prompt";
+	/** Cap in characters for the repo map text. */
+	repoMapMaxChars: number;
 	/** Directory for run records (JSON). */
 	runsDir: string;
 	/** Directory for task worktrees. */
@@ -135,6 +142,9 @@ export function resolveConfig(options: {
 		contextFile: process.env.ISSUEPILOT_CONTEXT_FILE?.trim() || undefined,
 		contextMaxChars: envNumber(process.env.ISSUEPILOT_CONTEXT_MAX_CHARS, DEFAULT_CONTEXT_MAX_CHARS),
 		scratchpad: process.env.ISSUEPILOT_SCRATCHPAD === "1",
+		repoMap: process.env.ISSUEPILOT_REPO_MAP === "1",
+		repoMapMode: process.env.ISSUEPILOT_REPO_MAP_MODE === "prompt" ? "prompt" : "tool",
+		repoMapMaxChars: envNumber(process.env.ISSUEPILOT_REPO_MAP_MAX_CHARS, DEFAULT_REPO_MAP_MAX_CHARS),
 		runsDir: options.runsDir ?? process.env.ISSUEPILOT_RUNS_DIR ?? "runs",
 		workDir: options.workDir ?? process.env.ISSUEPILOT_WORK_DIR ?? "work",
 		cleanupWorktrees: options.cleanupWorktrees ?? process.env.ISSUEPILOT_CLEANUP_WORKTREES !== "0",

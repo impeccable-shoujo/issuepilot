@@ -26,6 +26,8 @@ import {
 import { agentSafeEnv, type RunConfig } from "../config.ts";
 import type { ContainerRun } from "../container.ts";
 import { createContainerFileTools } from "../container-fs.ts";
+import type { RepoMap } from "../repo-map.ts";
+import { createRepoMapTool, renderRepoMapBlock } from "../repo-map.ts";
 import { type SafetyGateState, safetyGateExtension } from "../safety/extension.ts";
 import type { TokenRates } from "../usage.ts";
 import { ratesFromModelCost } from "../usage.ts";
@@ -48,8 +50,11 @@ const TOOL_SET = ["read", "bash", "edit", "write", "grep", "todo", "fetch", "sea
  * must be appended here exactly when their feature switch is on, or they are
  * silently dropped.
  */
-export function resolveSessionToolNames(options: { tools: readonly string[]; scratchpad?: boolean }): string[] {
-	return options.scratchpad ? [...options.tools, ...SCRATCHPAD_TOOL_NAMES] : [...options.tools];
+export function resolveSessionToolNames(options: { tools: readonly string[]; scratchpad?: boolean; repoMapTool?: boolean }): string[] {
+	const names = [...options.tools];
+	if (options.scratchpad) names.push(...SCRATCHPAD_TOOL_NAMES);
+	if (options.repoMapTool) names.push("repo_map");
+	return names;
 }
 
 /**
@@ -160,8 +165,10 @@ export async function createFixSession(options: {
 	containerRuntime?: ContainerRuntime;
 	/** Prompt-ready project-context block (already delimited); unset embeds nothing. */
 	projectContext?: string;
+	/** Pre-generated repo map; delivered per `config.repoMapMode` (tool by default). */
+	repoMap?: RepoMap;
 }): Promise<CreatedSession> {
-	const { cwd, config, gateState, containerRuntime, projectContext } = options;
+	const { cwd, config, gateState, containerRuntime, projectContext, repoMap } = options;
 
 	const wiring = resolveToolWiring(cwd, containerRuntime);
 	const extensions: InlineExtension[] = [
@@ -171,6 +178,10 @@ export async function createFixSession(options: {
 	];
 	if (config.scratchpad) {
 		extensions.push(toolOverrideExtension(createScratchpadTools(cwd)));
+	}
+	const repoMapTool = Boolean(repoMap) && config.repoMapMode === "tool";
+	if (repoMap && repoMapTool) {
+		extensions.push(toolOverrideExtension([createRepoMapTool(repoMap)]));
 	}
 
 	const resourceLoader = new DefaultResourceLoader({
@@ -182,7 +193,12 @@ export async function createFixSession(options: {
 		noThemes: true,
 		noContextFiles: true,
 		extensionFactories: extensions,
-		systemPrompt: buildSystemPrompt({ projectContext }),
+		systemPrompt: buildSystemPrompt({
+			projectContext,
+			scratchpad: config.scratchpad,
+			repoMap: repoMap && !repoMapTool && repoMap.fileCount > 0 ? renderRepoMapBlock(repoMap) : undefined,
+			repoMapToolHint: repoMapTool,
+		}),
 	});
 	await resourceLoader.reload();
 
@@ -208,7 +224,7 @@ export async function createFixSession(options: {
 		agentDir: getAgentDir(),
 		model,
 		modelRuntime,
-		tools: resolveSessionToolNames({ tools: wiring.tools, scratchpad: config.scratchpad }),
+		tools: resolveSessionToolNames({ tools: wiring.tools, scratchpad: config.scratchpad, repoMapTool }),
 		thinkingLevel: config.thinkingLevel,
 		resourceLoader,
 		sessionManager: SessionManager.inMemory(cwd),

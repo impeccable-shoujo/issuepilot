@@ -44,7 +44,7 @@ function makeDeps(options: {
 		removed: string[];
 		suites: string[];
 		containers: string[];
-		sessionOptions: Array<{ containerRuntime?: unknown; projectContext?: string }>;
+		sessionOptions: Array<{ containerRuntime?: unknown; projectContext?: string; repoMap?: { fileCount: number; text: string } }>;
 		reproRunners: unknown[];
 		trusted: string[];
 		evidence: string[];
@@ -171,6 +171,7 @@ function makeDeps(options: {
 			return { session: options.session, rates: options.rates, dispose: () => {} };
 		},
 		loadContextFile: async () => ({ status: "missing", path: ".issuepilot/context.md" }),
+		generateRepoMap: async () => ({ version: 1 as const, repo: "owner/repo", baseCommit: "base-sha", fileCount: 0, truncated: false, text: "(repo map unavailable)" }),
 		now: () => 1_000,
 		randomId: () => "xyz",
 	};
@@ -365,6 +366,86 @@ describe("scratchpad pipeline", () => {
 
 		expect(result.record.scratchpadChars).toBeUndefined();
 		expect(result.record.toolCalls).toBeUndefined();
+	});
+});
+
+describe("repo map pipeline", () => {
+	const map = (baseCommit: string) => ({ version: 1 as const, repo: "owner/repo", baseCommit, fileCount: 7, truncated: false, text: "MAPTEXT" });
+
+	it("generates the map at the captured base and passes it to the session in tool mode", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const generated: string[] = [];
+		deps.generateRepoMap = async (options) => {
+			generated.push(options.baseCommit);
+			return map(options.baseCommit);
+		};
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
+		config.repoMap = true;
+
+		const result = await runIssue(config, deps);
+
+		expect(generated).toEqual(["base-sha"]);
+		expect(result.record.repoMapChars).toBe("MAPTEXT".length);
+		expect(result.record.repoMapMode).toBe("tool");
+		expect(calls.sessionOptions[0].repoMap).toMatchObject({ fileCount: 7 });
+		expect(result.record.status).toBe("pr_opened");
+	});
+
+	it("records the prompt-mode variant", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		deps.generateRepoMap = async (options) => map(options.baseCommit);
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
+		config.repoMap = true;
+		config.repoMapMode = "prompt";
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.repoMapMode).toBe("prompt");
+		expect(result.record.repoMapChars).toBe("MAPTEXT".length);
+		expect(calls.sessionOptions[0].repoMap).toMatchObject({ text: "MAPTEXT" });
+	});
+
+	it("continues the run without a map when generation throws (fail-open)", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		deps.generateRepoMap = async () => {
+			throw new Error("git exploded");
+		};
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
+		config.repoMap = true;
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.status).toBe("pr_opened");
+		expect(result.record.repoMapChars).toBeUndefined();
+		expect(result.record.repoMapMode).toBeUndefined();
+		expect(calls.sessionOptions[0].repoMap).toBeUndefined();
+	});
+
+	it("pins the replay map to the replayed base commit", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const generated: string[] = [];
+		deps.generateRepoMap = async (options) => {
+			generated.push(options.baseCommit);
+			return map(options.baseCommit);
+		};
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
+		config.repoMap = true;
+		config.replay = { of: "orig-run", baseCommit: "deadbee" };
+
+		const result = await runIssue(config, deps);
+
+		// The replay fetches the original base and the map is generated from it.
+		expect(generated).toEqual(["base-sha"]);
+		expect(calls.git.indexOf("fetch deadbee")).toBeGreaterThan(-1);
+		expect(result.record.repoMapMode).toBe("tool");
 	});
 });
 

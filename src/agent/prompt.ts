@@ -55,16 +55,24 @@ function truncate(text: string, maxChars: number, label: string): string {
  * config always produce the same prompt, whatever the issue is.
  * `options.projectContext` is the pre-rendered explicit context-file block
  * (already delimited and capped by the worker); `options.scratchpad` adds the
- * one-line hint for the run-internal notes file.
+ * one-line hint for the run-internal notes file; `options.repoMap` is the
+ * pre-rendered repo-map block (prompt-mode A/B variant); `options.repoMapToolHint`
+ * adds the one-line hint for the lazy `repo_map` tool (tool mode, the default).
  */
-export function buildSystemPrompt(options: { projectContext?: string; scratchpad?: boolean } = {}): string {
+export function buildSystemPrompt(
+	options: { projectContext?: string; scratchpad?: boolean; repoMap?: string; repoMapToolHint?: boolean } = {},
+): string {
 	const contextBlock = options.projectContext ? `${options.projectContext}\n\n` : "";
 	const scratchpadHint = options.scratchpad
 		? `\nScratchpad: .issuepilot/notes.md is your private notepad — it starts empty each run, survives context compaction, is capped at 4,000 characters, and is never committed. Record confirmed facts, ruled-out hypotheses, and the root cause with key paths there via scratchpad_write, and read it back with scratchpad_read whenever context was compacted.`
 		: "";
+	const repoMapHint = options.repoMapToolHint
+		? `\nRepo map: call the repo_map tool to load a deterministic, path-level map of this repository (top-level directories, key manifests, likely test locations) before exploring; it is cheaper than searching your way around.`
+		: "";
+	const repoMapBlock = options.repoMap ? `${options.repoMap}\n\n` : "";
 	return `You are a software engineer fixing a GitHub issue in the repository checkout that is your current working directory.
 
-${contextBlock}${GUIDELINES}${scratchpadHint}
+${contextBlock}${repoMapBlock}${GUIDELINES}${scratchpadHint}${repoMapHint}
 
 ${RESULT_CONTRACT}`;
 }

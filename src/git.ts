@@ -188,6 +188,15 @@ export async function isTrackedFile(dir: string, path: string): Promise<boolean>
 	return output.trim().length > 0;
 }
 
+/** All tracked paths in the worktree, sorted; the raw input for the repo map. */
+export async function trackedPaths(dir: string): Promise<string[]> {
+	const output = await run(["ls-files", "-z"], { cwd: dir, token: undefined });
+	return output
+		.split("\0")
+		.filter((path) => path.length > 0)
+		.sort();
+}
+
 function safeJoin(root: string, relativePath: string): string {
 	const target = resolve(root, relativePath);
 	const rel = relative(resolve(root), target);

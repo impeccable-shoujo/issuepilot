@@ -35,6 +35,8 @@ import {
 } from "./git.ts";
 import { GitHubClient, ghExec, prBody, renderComments } from "./github/api.ts";
 import { type AgentOutcome, parseOutcome } from "./outcome.ts";
+import type { RepoMap } from "./repo-map.ts";
+import { generateRepoMap } from "./repo-map.ts";
 import { type ReproVerification, verifyReproduction } from "./repro.ts";
 import { type FailureCategory, makeRunId, type RunRecord, writeRunRecord } from "./runs.ts";
 import type { SafetyGateState } from "./safety/extension.ts";
@@ -109,9 +111,13 @@ export interface WorkerDeps {
 		containerRuntime?: ContainerRuntime;
 		/** Prompt-ready project-context block; unset embeds nothing. */
 		projectContext?: string;
+		/** Pre-generated repo map; delivered per config.repoMapMode. */
+		repoMap?: RepoMap;
 	}) => Promise<CreatedSession>;
 	/** Explicit context-file loader; injectable so tests run without git. */
 	loadContextFile: typeof loadContextFile;
+	/** Repo-map generator; injectable so tests run without git. */
+	generateRepoMap: typeof generateRepoMap;
 	now: () => number;
 	randomId: () => string;
 }
@@ -147,6 +153,7 @@ export const DEFAULT_DEPS: WorkerDeps = {
 	stopContainer: (container) => container.stop(),
 	createSession: createFixSession,
 	loadContextFile,
+	generateRepoMap,
 	now: () => Date.now(),
 	randomId: () => Math.random().toString(36).slice(2, 8),
 };
@@ -266,7 +273,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		// Memory-feature attribution fields, written only when enabled so the
 		// default-off record shape stays unchanged.
 		if (config.scratchpad) record.scratchpadChars = await scratchpadChars(worktree);
-		if (config.scratchpad || config.contextFile) record.toolCalls = countToolCalls(created?.session.state.messages ?? []);
+		if (config.scratchpad || config.contextFile || config.repoMap) record.toolCalls = countToolCalls(created?.session.state.messages ?? []);
 		// A full disk or a broken runs dir must not erase the failure comment and
 		// the verdict: log it and return the in-memory record.
 		let recordPath: string | undefined;
@@ -339,6 +346,28 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			if (contextResult.status === "loaded") record.contextFileChars = contextResult.chars;
 		}
 
+		// Repo map (ISSUEPILOT_REPO_MAP): generated fresh from this run's base
+		// commit — for replays that is the recorded original base, so both sides
+		// of an A/B see the same map. Generation is fail-open; a failure only
+		// logs and the run continues without a map.
+		let repoMap: RepoMap | undefined;
+		if (config.repoMap) {
+			try {
+				repoMap = await deps.generateRepoMap({ cwd: worktree, repo: config.repo, baseCommit: base, maxChars: config.repoMapMaxChars });
+			} catch (error) {
+				console.error(`[issuepilot] repo map generation failed; continuing without it: ${error instanceof Error ? error.message : error}`);
+			}
+			if (repoMap) {
+				record.repoMapMode = config.repoMapMode;
+				record.repoMapChars = repoMap.fileCount > 0 ? repoMap.text.length : 0;
+				if (repoMap.fileCount === 0) {
+					console.error("[issuepilot] repo map: no tracked files found; continuing without it");
+				} else {
+					console.error(`[issuepilot] repo map: ${repoMap.fileCount} tracked files, ${repoMap.text.length} chars (${config.repoMapMode} mode)`);
+				}
+			}
+		}
+
 		// Per-task container isolation: when configured, every tool the session
 		// runs — bash, read, edit, write, grep — executes inside a dedicated
 		// container with the worktree mounted; the safety gate stays on as a
@@ -360,6 +389,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			gateState,
 			containerRuntime,
 			projectContext: contextFileText(contextResult),
+			repoMap,
 		});
 		created = { session, rates, dispose };
 

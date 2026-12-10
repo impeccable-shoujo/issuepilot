@@ -98,6 +98,10 @@ export interface RunRecord {
 	contextFileChars?: number;
 	/** Character count of the run scratchpad content at finish, when ISSUEPILOT_SCRATCHPAD is on; undefined when empty. */
 	scratchpadChars?: number;
+	/** Character count of the generated repo map text, when ISSUEPILOT_REPO_MAP is on. */
+	repoMapChars?: number;
+	/** Repo map delivery mode in effect, when ISSUEPILOT_REPO_MAP is on. */
+	repoMapMode?: "tool" | "prompt";
 	/**
 	 * Worker-counted tool calls at finish, written only when a memory feature
 	 * is enabled — the A/B decomposition metric for exploration cost.
