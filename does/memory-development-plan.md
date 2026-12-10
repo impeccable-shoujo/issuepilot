@@ -464,8 +464,15 @@ ISSUEPILOT_REPO_MAP=1 ISSUEPILOT_REPO_MAP_MODE=prompt issuepilot replay <run-id>
 - [x] 阶段 2：run 内 scratchpad（独立读写工具 + 提交排除 + 专项测试）
 - [x] 阶段 3 前置迁移：issue 文本与编号移出 system prompt（单独提交 + 全量测试）
 - [x] 阶段 3：repo map（确定性生成器 + lazy `repo_map` 工具 + prompt 注入变体）
-- [ ] 配对 A/B 评估（中等规模公共仓库 + 小仓库对照，分解指标 + 中位数）
-- [ ] 阶段 4：成功修复记忆（opt-in，A/B 证明不提高错误修复率后才考虑）
+- [ ] 配对 A/B 评估（中等规模公共仓库 + 小仓库对照，分解指标 + 中位数）——需真实 run 语料，属运维步骤：对同一 run-id 分别以关闭 / `ISSUEPILOT_REPO_MAP=1`（tool）/ `prompt` 模式跑 `issuepilot replay`，按 §8.2 分解指标配对比较
+- [ ] 阶段 4：成功修复记忆（opt-in，A/B 证明不提高错误修复率后才考虑）——按 §10 排序，在前几阶段经 A/B 稳定后实施
+
+实施记录（2026-12-10，代码阶段全部完成，每步单独提交并全量测试通过）：
+
+- 阶段 1：commit `5e5d86d`（context 文件：路径校验 / realpath 防 symlink 逃逸 / 截断标注 / 三态日志 / `contextFileChars`）
+- 阶段 2：commit `820feb8`（scratchpad：独立读写工具 + 白名单追加 / 复制与提交双排除 / `scratchpadChars` / `toolCalls` 计数）
+- 阶段 3 前置迁移：commit `3fbc7fc`（issue 移出 system prompt，`buildIssueMessage` 首条 user message，prompt 跨 run 稳定）
+- 阶段 3：commit `84bbb79`（repo map：确定性生成器 / lazy `repo_map` 工具 / prompt 注入变体 / fail-open / replay 同基线）
 
 已完成的前置工作：
 
