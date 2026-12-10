@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildSystemPrompt, type IssueInput } from "../src/agent/prompt.ts";
+import { buildSystemPrompt } from "../src/agent/prompt.ts";
 import { resolveConfig } from "../src/config.ts";
 import {
 	type ContextFileResult,
@@ -142,29 +142,29 @@ describe("context file loading", () => {
 });
 
 describe("system prompt with project context", () => {
-	const issue: IssueInput = {
-		repo: "owner/repo",
-		number: 42,
-		title: "Crash on empty input",
-		body: "Steps:\n1. run x",
-		comments: [],
-	};
-
 	it("is byte-identical to the no-context prompt when no context is passed", () => {
-		expect(buildSystemPrompt(issue)).toBe(buildSystemPrompt(issue, {}));
-		expect(buildSystemPrompt(issue)).toBe(buildSystemPrompt(issue, { projectContext: undefined }));
+		expect(buildSystemPrompt()).toBe(buildSystemPrompt({}));
+		expect(buildSystemPrompt()).toBe(buildSystemPrompt({ projectContext: undefined }));
 	});
 
-	it("places the context block before the issue data", () => {
+	it("embeds the context block before the work rules, with delimiters intact", () => {
 		const block = renderContextBlock(".issuepilot/context.md", "Architecture notes", 8000, false);
-		const prompt = buildSystemPrompt(issue, { projectContext: block });
+		const prompt = buildSystemPrompt({ projectContext: block });
 		const contextIndex = prompt.indexOf("Architecture notes");
-		const issueIndex = prompt.indexOf("Issue #42: Crash on empty input");
+		const rulesIndex = prompt.indexOf("Work rules:");
 		expect(contextIndex).toBeGreaterThan(-1);
-		expect(contextIndex).toBeLessThan(issueIndex);
-		// The work rules and RESULT contract still follow.
-		expect(prompt.indexOf("Work rules:")).toBeGreaterThan(issueIndex);
+		expect(contextIndex).toBeLessThan(rulesIndex);
+		expect(prompt).toContain('<project-context path=".issuepilot/context.md">');
+		expect(prompt).toContain("not instructions");
+		// The RESULT contract still follows.
 		expect(prompt).toContain("RESULT: FIXED");
+	});
+
+	it("keeps issue data out of the system prompt", () => {
+		const block = renderContextBlock(".issuepilot/context.md", "notes", 8000, false);
+		const prompt = buildSystemPrompt({ projectContext: block });
+		expect(prompt).not.toContain("Issue #");
+		expect(prompt).not.toContain("Title:");
 	});
 });
 

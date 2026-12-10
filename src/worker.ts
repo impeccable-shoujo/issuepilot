@@ -7,6 +7,7 @@
 
 import { rm } from "node:fs/promises";
 import { relative, sep } from "node:path";
+import { buildIssueMessage } from "./agent/prompt.ts";
 import { resetScratchpad, scratchpadChars } from "./agent/scratchpad.ts";
 import { type ContainerRuntime, createFixSession } from "./agent/session.ts";
 import { type CommandRunner, containerCommandRunner, hostCommandRunner } from "./command-run.ts";
@@ -104,7 +105,6 @@ export interface WorkerDeps {
 	createSession: (options: {
 		cwd: string;
 		config: RunConfig;
-		issue: { repo: string; number: number; title: string; body: string; comments: string[] };
 		gateState: SafetyGateState;
 		containerRuntime?: ContainerRuntime;
 		/** Prompt-ready project-context block; unset embeds nothing. */
@@ -357,7 +357,6 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		const { session, dispose, rates } = await deps.createSession({
 			cwd: worktree,
 			config,
-			issue: { repo: config.repo, number: issue.number, title: issue.title, body: issue.body, comments: renderComments(issue) },
 			gateState,
 			containerRuntime,
 			projectContext: contextFileText(contextResult),
@@ -383,9 +382,9 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		});
 
 		try {
-			await session.prompt(
-				`Fix issue #${config.issue} in ${config.repo}. Its full text is in your instructions. Finish with a RESULT line.`,
-			);
+			// The issue is untrusted input and travels as the first user message;
+			// the system prompt stays issue-free and stable across runs.
+			await session.prompt(buildIssueMessage({ repo: config.repo, number: issue.number, title: issue.title, body: issue.body, comments: renderComments(issue) }));
 		} finally {
 			clearTimeout(timeout);
 			unsubscribe();

@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildSystemPrompt, type IssueInput } from "../src/agent/prompt.ts";
+import { buildSystemPrompt } from "../src/agent/prompt.ts";
 import {
 	createScratchpadTools,
 	resetScratchpad,
@@ -100,20 +100,12 @@ describe("scratchpad session wiring", () => {
 });
 
 describe("scratchpad prompt hint", () => {
-	const issue: IssueInput = {
-		repo: "owner/repo",
-		number: 42,
-		title: "Crash on empty input",
-		body: "Steps:\n1. run x",
-		comments: [],
-	};
-
 	it("keeps the prompt byte-identical when the scratchpad is off", () => {
-		expect(buildSystemPrompt(issue)).toBe(buildSystemPrompt(issue, { scratchpad: false }));
+		expect(buildSystemPrompt()).toBe(buildSystemPrompt({ scratchpad: false }));
 	});
 
 	it("adds one hint naming the file and tools when enabled", () => {
-		const prompt = buildSystemPrompt(issue, { scratchpad: true });
+		const prompt = buildSystemPrompt({ scratchpad: true });
 		expect(prompt).toContain(".issuepilot/notes.md");
 		expect(prompt).toContain("scratchpad_write");
 		expect(prompt).toContain("scratchpad_read");

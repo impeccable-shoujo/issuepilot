@@ -30,7 +30,7 @@ import { type SafetyGateState, safetyGateExtension } from "../safety/extension.t
 import type { TokenRates } from "../usage.ts";
 import { ratesFromModelCost } from "../usage.ts";
 import { webToolsExtension } from "../web-tools/index.ts";
-import { buildSystemPrompt, type IssueInput } from "./prompt.ts";
+import { buildSystemPrompt } from "./prompt.ts";
 import { createScratchpadTools, SCRATCHPAD_TOOL_NAMES } from "./scratchpad.ts";
 
 export interface CreatedSession {
@@ -155,14 +155,13 @@ function splitModelSpec(spec: string): { provider: string; id: string } | undefi
 export async function createFixSession(options: {
 	cwd: string;
 	config: RunConfig;
-	issue: IssueInput;
 	gateState: SafetyGateState;
 	/** Container-backed tool runtime; unset runs every tool against the local host. */
 	containerRuntime?: ContainerRuntime;
 	/** Prompt-ready project-context block (already delimited); unset embeds nothing. */
 	projectContext?: string;
 }): Promise<CreatedSession> {
-	const { cwd, config, issue, gateState, containerRuntime, projectContext } = options;
+	const { cwd, config, gateState, containerRuntime, projectContext } = options;
 
 	const wiring = resolveToolWiring(cwd, containerRuntime);
 	const extensions: InlineExtension[] = [
@@ -183,7 +182,7 @@ export async function createFixSession(options: {
 		noThemes: true,
 		noContextFiles: true,
 		extensionFactories: extensions,
-		systemPrompt: buildSystemPrompt(issue, { projectContext }),
+		systemPrompt: buildSystemPrompt({ projectContext }),
 	});
 	await resourceLoader.reload();
 

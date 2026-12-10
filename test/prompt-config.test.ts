@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildSystemPrompt, type IssueInput } from "../src/agent/prompt.ts";
+import { buildIssueMessage, buildSystemPrompt, type IssueInput } from "../src/agent/prompt.ts";
 import { agentSafeEnv, loadDotEnv, parseIssueRef, resolveConfig, resolveServeConfig } from "../src/config.ts";
 import { parseOutcome } from "../src/outcome.ts";
 
@@ -15,27 +15,36 @@ describe("prompt builder", () => {
 		comments: ["@alice: also on Windows"],
 	};
 
-	it("embeds the issue title, body, and comments", () => {
-		const prompt = buildSystemPrompt(issue);
-		expect(prompt).toContain("issue #42 in owner/repo");
-		expect(prompt).toContain("Crash on empty input");
-		expect(prompt).toContain("@alice: also on Windows");
+	it("carries the issue in the first user message, not the system prompt", () => {
+		const message = buildIssueMessage(issue);
+		expect(message).toContain("Fix issue #42 in owner/repo");
+		expect(message).toContain("Title: Crash on empty input");
+		expect(message).toContain("Steps:\n1. run x");
+		expect(message).toContain("@alice: also on Windows");
+		expect(message).toContain("RESULT line");
+
+		const prompt = buildSystemPrompt();
+		expect(prompt).not.toContain("42");
+		expect(prompt).not.toContain("owner/repo");
+		expect(prompt).not.toContain("Crash on empty input");
+		expect(prompt).not.toContain("Steps:");
+		expect(prompt).not.toContain("@alice");
 	});
 
-	it("caps untrusted issue text before it reaches the prompt", () => {
-		const prompt = buildSystemPrompt({
+	it("caps untrusted issue text before it reaches the first message", () => {
+		const message = buildIssueMessage({
 			...issue,
 			title: "t".repeat(600),
 			body: "b".repeat(25_000),
 			comments: ["c".repeat(5_000)],
 		});
-		expect(prompt).toContain("[title truncated at 500 characters]");
-		expect(prompt).toContain("[issue body truncated at 20000 characters]");
-		expect(prompt).toContain("[comment truncated at 4000 characters]");
+		expect(message).toContain("[title truncated at 500 characters]");
+		expect(message).toContain("[issue body truncated at 20000 characters]");
+		expect(message).toContain("[comment truncated at 4000 characters]");
 	});
 
 	it("states the six phases and the RESULT contract", () => {
-		const prompt = buildSystemPrompt(issue);
+		const prompt = buildSystemPrompt();
 		for (const phase of ["Understand", "Reproduce", "Locate", "Fix", "Verify", "Deliver"]) {
 			expect(prompt).toContain(phase);
 		}
@@ -50,6 +59,11 @@ describe("prompt builder", () => {
 		expect(prompt).toContain("The worker reruns this script itself");
 		// Todo threshold aligned with the product doc (v2 §4): >=3 tasks.
 		expect(prompt).toContain("at least 3 tasks");
+	});
+
+	it("is stable across calls and independent of memory features by default", () => {
+		expect(buildSystemPrompt()).toBe(buildSystemPrompt({}));
+		expect(buildSystemPrompt()).toBe(buildSystemPrompt({ projectContext: undefined, scratchpad: false }));
 	});
 });
 
