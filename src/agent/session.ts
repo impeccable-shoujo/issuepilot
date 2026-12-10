@@ -39,7 +39,7 @@ export interface CreatedSession {
 	dispose: () => void;
 }
 
-const TOOL_SET = ["read", "bash", "edit", "write", "grep", "todo"] as const;
+const TOOL_SET = ["read", "bash", "edit", "write", "grep", "todo", "fetch", "search"] as const;
 
 /**
  * Best bash for host-mode sessions on Windows, or undefined to let pi resolve.

@@ -319,6 +319,10 @@ describe("container tool wiring", () => {
 		const { resolveToolWiring } = await import("../src/agent/session.ts");
 		const plain = resolveToolWiring("C:\\work", undefined);
 		expect(plain.tools).toContain("bash");
+		// The `tools` allowlist filters extension-registered tools too — the
+		// vendored fetch/search must be listed or they are silently dropped.
+		expect(plain.tools).toContain("fetch");
+		expect(plain.tools).toContain("search");
 		expect(plain.overrides.map((tool) => (tool as { name: string }).name)).toEqual(["bash"]);
 
 		const contained = resolveToolWiring("C:\\work", {
