@@ -2,7 +2,7 @@
 
 日期：2026-12-10（重写版）
 
-状态：方案（未实现，待实施）。本版相对评审修订版做了三处结构性调整——① 阶段顺序重排：显式上下文文件与 run 内 scratchpad 优先，repo map 最后；② 去掉 repo map 的缓存层——`git ls-files` 是近乎零成本的确定性操作，不值得为它引入失效与损坏风险面；③ A/B 验收改为分解指标与配对 replay 中位数，并明确 replay 无法测 PR 打开率。原方案的安全边界、fail-open、语料要求与修复记忆边界全部保留。并在二次修订中补齐：scratchpad 的独立排除路径、lazy 工具调用后正文仍进入 history 的成本修正、`repo_map` 的 tools 白名单、工具调用计数与 issue 迁移的 A/B 基线。
+状态：方案（未实现，待实施）。本版相对评审修订版做了三处结构性调整——① 阶段顺序重排：显式上下文文件与 run 内 scratchpad 优先，repo map 最后；② 去掉 repo map 的缓存层——`git ls-files` 是近乎零成本的确定性操作，不值得为它引入失效与损坏风险面；③ A/B 验收改为分解指标与配对 replay 中位数，并明确 replay 无法测 PR 打开率。原方案的安全边界、fail-open、语料要求与修复记忆边界全部保留。并在二次修订中补齐：scratchpad 的独立排除路径、lazy 工具调用后正文仍进入 history 的成本修正、工具调用计数与 issue 迁移的 A/B 基线、context 文件必须先由人提交进目标仓库。**四次修订（源码核查）纠正了三次修订的一个错误论断**：extension 注册的工具**同样受 `tools` 白名单过滤**（pi `agent-session.js` `_refreshToolRegistry` 对 extension 工具与 customTools 应用同一 `_isAllowedTool`；`tools` 参数经 `sdk.js` 直接映射为 `allowedToolNames`）——vendored `fetch`/`search` 正因此从未真正进入任何会话（已单独修复：加入 `TOOL_SET`，commit `16ca0a2`）。新工具（`scratchpad_read/write`、`repo_map`）必须在对应开关开启时加入 `tools` 名单；schema/hint 单请求 token 预算已修正为与总阈值相容。
 
 ## 1. 背景
 
@@ -121,7 +121,7 @@ cache read 在多数 provider 上单价更低，但它仍然计入 `totalTokens`
 默认交付方式是 `repo_map` 工具：
 
 ① worker 在 clone 后、session 创建前生成 map；
-② session 注册一个 `repo_map` custom tool，无参数，返回 prompt-ready 文本（已截断）；同时要把 `repo_map` 加入 `createAgentSession` 的 `tools` 白名单——当前 `tools: [...TOOL_SET]` 会过滤名单外的新工具，不能假设 extension 注册自动生效；
+② session 注册一个 `repo_map` custom tool，无参数，返回 prompt-ready 文本（已截断）；**必须把 `repo_map` 加入 `tools` 白名单**——pi 对 extension 注册的工具与内置工具应用同一 `allowedToolNames` 过滤（`agent-session.js` `_refreshToolRegistry` 第 2901 行 → `_isAllowedTool`；`tools` 经 `sdk.js` 第 153 行直接映射为 `allowedToolNames`），名单外工具被静默丢弃——vendored `fetch`/`search` 正是这样长期不可用的；
 ③ system prompt 加一行提示："调用 `repo_map` 可获取仓库结构地图（路径级，确定性生成）"，不预载任何内容；
 ④ agent 按需调用。
 
@@ -170,7 +170,7 @@ export interface ContextFileOptions {
 
 读取规则：拒绝绝对路径、拒绝 `..` 逃逸、用 `realpath` 确认最终目标仍在 worktree 内、文件不存在时静默跳过、超出上限时截断并标注。
 
-**必须强调的前提（评审补充）**：worktree 是按 `baseCommit` 全新 clone 的——**context 文件必须是目标仓库的已跟踪文件**，未跟踪的本地文件在 fresh clone 里根本不存在。这与 scratchpad 的"必须是未跟踪文件"恰好构成一对对称规则：context 进仓库、notes 不进仓库。日志必须区分三种情况：未配置（`ISSUEPILOT_CONTEXT_FILE` 为空，正常静默）、已配置但文件缺失、已配置但文件未跟踪——后两种要打 warning，否则阶段 1 会"看起来正常工作"而实际永远加载不到任何内容。
+**必须强调的前提（评审补充）**：worktree 是按 `baseCommit` 全新 clone 的——**context 文件必须是目标仓库的已跟踪文件**，未跟踪的本地文件在 fresh clone 里根本不存在。这与 scratchpad 的"必须是未跟踪文件"恰好构成一对对称规则：context 进仓库、notes 不进仓库。因此启用前必须先由人把 context 文件提交到目标仓库（例如向 insurance 仓库提交 `.issuepilot/context.md`），仅设置 `ISSUEPILOT_CONTEXT_FILE` 不会让文件出现——这一步是人工操作，不属于 bot 自动行为，必须在实施说明里写明。日志必须区分三种情况：未配置（`ISSUEPILOT_CONTEXT_FILE` 为空，正常静默）、已配置但文件缺失、已配置但文件未跟踪——后两种要打 warning，否则阶段 1 会"看起来正常工作"而实际永远加载不到任何内容。
 
 ### 5.2 Scratchpad
 
@@ -270,13 +270,14 @@ registerRepoMapTool(generateMap)           // tool 模式：无参数 custom too
 
 ### 阶段 1：显式项目上下文文件
 
-① 支持 `ISSUEPILOT_CONTEXT_FILE`，默认不加载；
-② 只读取指定路径（相对于 worktree），拒绝绝对路径和 `..` 逃逸；
-③ 上限 8,000 字符，超出截断并标注；
-④ 内容标记为不可信数据，用固定分隔符包起来，放在 role 与 work rules 之后、issue 之前；
-⑤ 不打开 pi 的自动 context 发现；
-⑥ run record 写入 `contextFileChars`；
-⑦ 测试：路径逃逸拒绝、大小截断、文件不存在时静默跳过、分隔符与"数据不是指令"提示存在。
+① 先由人把 context 文件提交进目标仓库（如 insurance 的 `.issuepilot/context.md`）；worktree 是 fresh clone，未跟踪或仅存在于本地的文件不会出现，只配 env 不生效；
+② 支持 `ISSUEPILOT_CONTEXT_FILE`，默认不加载；
+③ 只读取指定路径（相对于 worktree），拒绝绝对路径、`..` 逃逸，并用 `realpath` 确认未通过 symlink 逃出 worktree；
+④ 上限 8,000 字符，超出截断并标注；
+⑤ 内容标记为不可信数据，用固定分隔符包起来，放在 role 与 work rules 之后、issue 之前；
+⑥ 不打开 pi 的自动 context 发现；
+⑦ run record 写入 `contextFileChars`；
+⑧ 测试：路径逃逸拒绝、symlink 逃逸拒绝、大小截断、文件不存在时静默跳过、分隔符与"数据不是指令"提示存在。
 
 推荐仓库在 `.issuepilot/context.md` 中写：
 
@@ -285,14 +286,14 @@ registerRepoMapTool(generateMap)           // tool 模式：无参数 custom too
 ③ 代码风格和禁止事项；
 ④ 已知的 flaky 测试。
 
-**验收**：默认关闭时 `npm run check` / `npm test` 与现在一致；开启后 run 成功率不下降、verdict 不下降；人工抽查确认注入内容确实减少了 agent 的探索轮次。测试补充：未跟踪的 context 文件触发 warning 且内容不进入 prompt。
+**验收**：默认关闭时 `npm run check` / `npm test` 与现在一致；开启后 run 成功率不下降、verdict 不下降；人工抽查确认注入内容确实减少了 agent 的探索轮次。测试补充：目标仓库中未跟踪的 context 文件触发 warning 且内容不进入 prompt；文件已提交进仓库后能正常加载。
 
-**阶段 2/3 共用前置：pi 工具白名单探针（评审补充）**。`scratchpad_read`/`scratchpad_write`（阶段 2）与 `repo_map`（阶段 3）都不在 `TOOL_SET` 内——若 pi 的 `tools` 参数过滤 extension 注册的名单外工具，两个阶段都会静默失效。在阶段 2 开始前用探针（复用 replay 验证期的 `probe-session` 模式：真实 session + 一个名单外工具 + 检查注册表）一次性定论，并按结论决定是否把新工具名加入 `tools` 白名单。探针结论记录在本文件，避免两个阶段重复猜测。
+**阶段 2/3 共用前置：新工具必须加入 `tools` 白名单（四次修订，源码核查结论）**。`scratchpad_read` / `scratchpad_write`（阶段 2）与 `repo_map`（阶段 3）都不在 `TOOL_SET` 内，而 pi 的 `tools` 参数映射为 `allowedToolNames` 后对 extension 注册的工具与内置工具一视同仁地过滤——此前"fetch/search 证明名单外 extension 工具可用"的论断不成立，它们恰恰是被这个白名单静默丢弃的（`fetch`/`search` 已通过加入 `TOOL_SET` 单独修复，commit `16ca0a2`）。因此：对应开关开启时，把新工具名追加进 `createFixSession` 传给 `createAgentSession` 的 `tools` 名单（如 `tools: [...TOOL_SET, "repo_map"]`）；验收以"工具出现在 session 注册表且能被 agent 调用"为准。
 
 ### 阶段 2：Run 内 scratchpad
 
 ① 新增 `ISSUEPILOT_SCRATCHPAD` 开关，默认关闭；
-② 向 agent 注册独立的 `scratchpad_read` / `scratchpad_write` 工具（不要覆盖通用 `write`），路径固定 `.issuepilot/notes.md`，每次 run 从空文件开始；
+② 向 agent 注册独立的 `scratchpad_read` / `scratchpad_write` 工具（不要覆盖通用 `write`），路径固定 `.issuepilot/notes.md`，每次 run 从空文件开始；开关开启时把这两个工具名加入 `tools` 白名单（见阶段 2/3 共用前置）；
 ③ 上限 4,000 字符，写入前检查，超出拒绝写入并记录原因；
 ④ worker 在 commit 前显式排除该文件：`copyWorkingTreeChanges` 不复制 notes，`collectChanges` / `commitFix` 前删除或从 index 移除；当前没有可复用的 `repro.*` 排除机制；
 ⑤ system prompt 加一行提示告知文件用途；
@@ -312,7 +313,7 @@ registerRepoMapTool(generateMap)           // tool 模式：无参数 custom too
 
 ② **Worker 接线**
    - 在 `captureBase()` 之后、`createSession()` 之前调用 `generateRepoMap`；
-   - `tool` 模式（默认）：把 map 传给 `createFixSession`，经 inline extension 注册 `repo_map` custom tool（复用 `src/agent/session.ts` 的同名覆盖机制思路，但无需覆盖内置工具）；
+   - `tool` 模式（默认）：把 map 传给 `createFixSession`，经 inline extension 注册 `repo_map` custom tool（复用 `src/agent/session.ts` 的同名覆盖机制思路，但无需覆盖内置工具），并把 `repo_map` 加入 `tools` 白名单（见阶段 2/3 共用前置）；
    - `prompt` 模式（A/B 变体）：把 map 文本传给 `createFixSession`；
    - 生成失败只记日志，不能中断 run（fail-open：tool 模式下工具返回 `(repo map unavailable)`）；
    - replay 也走同一条路径，确保使用 `config.replay.baseCommit`；
@@ -349,7 +350,7 @@ registerRepoMapTool(generateMap)           // tool 模式：无参数 custom too
 
 ① 默认关闭时 `npm run check` / `npm test` 通过；前置 issue 迁移已作为独立提交验收，关闭 map 时除该迁移外无额外 prompt 差异；
 ② 开启后 verdict 不下降；
-③ 固定成本增量（system prompt + tool schema + 工具提示）≤ 5% 的中位 run token（当前约 ≤2,000 token/run）；其中 tool schema/hint 按单请求 ≤300 token 控制，并单独报告每 run 累计值；
+③ 固定成本增量（system prompt + tool schema + 工具提示）≤ 5% 的中位 run token（当前约 ≤2,000 token/run）；其中 tool schema/hint 按单请求 ≤200 token 控制（按 ~8 轮累计约 1,600 token，与总阈值相容），并单独报告每 run 累计值；
 ④ read/grep/bash 等探索工具调用次数下降（用 run record 的 `toolCalls` 统计）；
 ⑤ map 不出现在 PR diff；
 ⑥ replay 使用原 baseCommit 生成的 map；
@@ -415,7 +416,7 @@ ISSUEPILOT_REPO_MAP=1 ISSUEPILOT_REPO_MAP_MODE=prompt issuepilot replay <run-id>
 
 **记录分解指标（不用单一净 token 门槛）**：
 
-① **固定成本增量**：system prompt token 变化 + custom tool schema + 一行工具提示；阈值见阶段 3 验收（≤ 5% 中位 run token，schema/hint 单请求 ≤300 token，另报每 run 累计值）；
+① **固定成本增量**：system prompt token 变化 + custom tool schema + 一行工具提示；阈值见阶段 3 验收（≤ 5% 中位 run token，schema/hint 单请求 ≤200 token，另报每 run 累计值）；
 ② **探索成本减量**：`read` / `grep` / `bash` 调用次数与输入 token，应下降；数据来自 run record 的 `toolCalls`；
 ③ **结果指标**：verdict 不下降、失败分类不恶化；
 ④ **墙钟时间**：不增加；
@@ -448,7 +449,7 @@ ISSUEPILOT_REPO_MAP=1 ISSUEPILOT_REPO_MAP_MODE=prompt issuepilot replay <run-id>
 
 ## 10. 实施顺序
 
-① 阶段 1：显式 context 文件（成本最低、收益最确定），单独提交；
+① 阶段 1：显式 context 文件（成本最低、收益最确定），先在目标仓库提交 context 文件，再改 worker 代码，单独提交；
 ② 阶段 2：run 内 scratchpad，单独提交；
 ③ 阶段 3：repo map 简化版 + lazy 工具；issue 文本与编号迁移作为阶段 3 的前置提交单独完成；
 ④ 在中等规模公共仓库 + 现有小仓库语料上做配对 A/B，按分解指标决定是否默认开启；
