@@ -6,6 +6,7 @@
  * the agent's self-report and script side effects cannot touch the repository.
  */
 
+import type { Dirent } from "node:fs";
 import { copyFile, mkdir, readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { type CommandRunner, type CommandRunResult, hostCommandRunner } from "./command-run.ts";
@@ -18,20 +19,67 @@ export type ReproVerification =
 	| { ok: true; evidence: ReproEvidence }
 	| { ok: false; reason: string };
 
-/** Interpreter command for a repro script; undefined for unsupported types. */
-function reproCommand(script: string): string[] | undefined {
+/** One candidate way to run a repro: the binary to probe and the argv to execute. */
+interface ReproCommand {
+	interpreter: string;
+	argv: string[];
+}
+
+/**
+ * Locate the Python project root relative to a snapshot. Python adds the
+ * *script's* directory (`.issuepilot/`) to sys.path, not the project root, so a
+ * script importing project modules needs that root injected explicitly. A
+ `pyproject.toml` at the root or one level down marks the project; "." is the
+ * fallback for a flat layout.
+ */
+async function pythonProjectRoot(tree: string): Promise<string> {
+	let entries: Dirent[];
+	try {
+		entries = await readdir(tree, { withFileTypes: true });
+	} catch {
+		return ".";
+	}
+	if (entries.some((entry) => entry.isFile() && entry.name === "pyproject.toml")) return ".";
+	for (const entry of entries) {
+		if (!entry.isDirectory()) continue;
+		try {
+			if ((await readdir(join(tree, entry.name))).includes("pyproject.toml")) return entry.name;
+		} catch {
+			// Unreadable directory: not a usable project root.
+		}
+	}
+	return ".";
+}
+
+/**
+ * Candidate commands for a repro script, best first. Python prefers uv so the
+ * worker resolves the repo's own interpreter and dependencies instead of
+ * assuming a specific interpreter is preinstalled in the image. The runpy
+ * wrapper injects the project root into sys.path and executes the script under
+ * __main__, so scripts importing project packages work even though they live in
+ * `.issuepilot/` while the package lives in a subdirectory like `backend/`.
+ */
+async function reproCommands(script: string, tree: string): Promise<ReproCommand[]> {
 	switch (extname(script).toLowerCase()) {
 		case ".js":
 		case ".cjs":
 		case ".mjs":
 		case ".ts":
-			return ["node", script];
-		case ".py":
-			return ["python", script];
+			return [{ interpreter: "node", argv: ["node", script] }];
+		case ".py": {
+			const projectRoot = await pythonProjectRoot(tree);
+			const code = `import runpy,sys;sys.path.insert(0,${JSON.stringify(projectRoot)});sys.argv=[${JSON.stringify(script)}];runpy.run_path(${JSON.stringify(script)},run_name="__main__")`;
+			const uvArgs = projectRoot === "." ? [] : ["--project", projectRoot];
+			return [
+				{ interpreter: "uv", argv: ["uv", "run", ...uvArgs, "python", "-c", code] },
+				{ interpreter: "python3", argv: ["python3", "-c", code] },
+				{ interpreter: "python", argv: ["python", "-c", code] },
+			];
+		}
 		case ".sh":
-			return ["bash", script];
+			return [{ interpreter: "bash", argv: ["bash", script] }];
 		default:
-			return undefined;
+			return [];
 	}
 }
 
@@ -85,11 +133,23 @@ export async function verifyReproduction(options: ReproVerificationOptions): Pro
 	if (!scriptName) return { ok: false, reason: "no .issuepilot/repro.* script was committed with the fix" };
 
 	const script = `.issuepilot/${scriptName}`;
-	const command = reproCommand(script);
-	if (!command) return { ok: false, reason: `unsupported repro script type: ${scriptName}` };
+	const candidates = await reproCommands(script, fixTree);
+	if (candidates.length === 0) return { ok: false, reason: `unsupported repro script type: ${scriptName}` };
 
-	if (!(await interpreterAvailable(runFor, fixTree, command[0]))) {
-		return { ok: false, reason: `repro interpreter "${command[0]}" is not available in this environment; ${INTERPRETER_HINT}` };
+	let command: string[] | undefined;
+	const unavailable: string[] = [];
+	for (const candidate of candidates) {
+		if (await interpreterAvailable(runFor, fixTree, candidate.interpreter)) {
+			command = candidate.argv;
+			break;
+		}
+		unavailable.push(candidate.interpreter);
+	}
+	if (!command) {
+		return {
+			ok: false,
+			reason: `no repro interpreter available (tried ${unavailable.join(", ")}); ${INTERPRETER_HINT}`,
+		};
 	}
 
 	const fixRun = await runFor(fixTree)(command, timeoutMs);

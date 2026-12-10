@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { createEvidenceTrees, disposeEvidenceTrees } from "../src/git.ts";
@@ -39,6 +39,8 @@ interface RepoOptions {
 	/** Repro script file name under .issuepilot (default repro.cjs). */
 	reproName?: string;
 	repro?: string;
+	/** Extra files to commit, e.g. a Python project in a subdirectory. */
+	extraFiles?: Record<string, string>;
 }
 
 /** A two-commit repo: base has the bug, the fix branch has the fix and a repro script. */
@@ -51,6 +53,10 @@ async function makeRepo(options: RepoOptions & { stats: string }): Promise<{ dir
 	await git("config", "user.name", "test");
 	await mkdir(join(dir, "src"), { recursive: true });
 	await writeFile(join(dir, "src", "stats.js"), BUGGY_STATS);
+	for (const [path, content] of Object.entries(options.extraFiles ?? {})) {
+		await mkdir(join(dir, dirname(path)), { recursive: true });
+		await writeFile(join(dir, path), content);
+	}
 	await git("add", "--all");
 	await git("commit", "--message", "base");
 	const base = (await exec("git", ["rev-parse", "HEAD"], { cwd: dir })).stdout.trim();
@@ -171,9 +177,70 @@ describe("reproduction verification", () => {
 
 		expect(result.ok).toBe(false);
 		if (!result.ok) {
-			expect(result.reason).toContain(`interpreter "node" is not available`);
+			expect(result.reason).toContain("no repro interpreter available (tried node)");
 			expect(result.reason).toContain("commit a repro script in a language this environment supports");
 		}
 		expect(scriptRuns).toHaveLength(0);
+	});
+
+	const PY_REPRO = `import sys\nfrom backend.pkg import is_fixed\nsys.exit(0 if is_fixed() else 1)\n`;
+
+	it("runs a Python repro via uv with the project root injected into sys.path", async () => {
+		const repo = await makeRepo({
+			stats: FIXED_STATS,
+			reproName: "repro.py",
+			repro: PY_REPRO,
+			extraFiles: {
+				"backend/pyproject.toml": "[project]\nname='demo'\nversion='0.1'\n",
+				"backend/pkg/__init__.py": "def is_fixed():\n    return True\n",
+			},
+		});
+		const runs: Array<{ dir: string; command: string[] }> = [];
+
+		const result = await withTrees(repo, (trees) =>
+			verifyReproduction({
+				...trees,
+				runFor: (dir) => async (command) => {
+					runs.push({ dir, command });
+					if (command[1] === "--version") return { code: command[0] === "uv" ? 0 : 127, output: "" };
+					return { code: dir === trees.baseTree ? 1 : 0, output: "" };
+				},
+			}),
+		);
+
+		expect(result.ok).toBe(true);
+		expect(runs[0]?.command).toEqual(["uv", "--version"]);
+		const scriptRuns = runs.filter((entry) => entry.command[0] === "uv" && entry.command[1] === "run");
+		expect(scriptRuns).toHaveLength(2);
+		for (const entry of scriptRuns) {
+			expect(entry.command).toContain("--project");
+			expect(entry.command).toContain("backend");
+			const code = entry.command[entry.command.length - 1] as string;
+			expect(code).toContain('sys.path.insert(0,"backend")');
+			expect(code).toContain('runpy.run_path(".issuepilot/repro.py"');
+			expect(code).toContain('run_name="__main__"');
+		}
+	});
+
+	it("falls back to python3 when uv is unavailable", async () => {
+		const repo = await makeRepo({ stats: FIXED_STATS, reproName: "repro.py", repro: PY_REPRO });
+		const scriptRuns: string[][] = [];
+
+		const result = await withTrees(repo, (trees) =>
+			verifyReproduction({
+				...trees,
+				runFor: () => async (command) => {
+					if (command[1] === "--version") return { code: command[0] === "python3" ? 0 : 127, output: "" };
+					scriptRuns.push(command);
+					return { code: 0, output: "" };
+				},
+			}),
+		);
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.reason).toContain("passed against the base commit");
+		expect(scriptRuns).toHaveLength(2);
+		expect(scriptRuns[0]?.[0]).toBe("python3");
+		expect(scriptRuns[0]?.[1]).toBe("-c");
 	});
 });
