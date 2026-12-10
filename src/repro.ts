@@ -35,6 +35,19 @@ function reproCommand(script: string): string[] | undefined {
 	}
 }
 
+const INTERPRETER_HINT =
+	"commit a repro script in a language this environment supports (node: .js/.cjs/.mjs/.ts, python: .py, shell: .sh)";
+
+/** Probe that the interpreter exists before running the script; a bare ENOENT exit would explain nothing. */
+async function interpreterAvailable(
+	runFor: (dir: string) => CommandRunner,
+	tree: string,
+	interpreter: string,
+): Promise<boolean> {
+	const probe = await runFor(tree)([interpreter, "--version"], 15_000);
+	return probe.code === 0;
+}
+
 /** Run one repro command in the repo checkout and capture exit code plus an output tail. */
 function summarizeRun(run: CommandRunResult): string {
 	return `exit ${run.code}${run.output ? `\n${run.output}` : ""}`;
@@ -74,6 +87,10 @@ export async function verifyReproduction(options: ReproVerificationOptions): Pro
 	const script = `.issuepilot/${scriptName}`;
 	const command = reproCommand(script);
 	if (!command) return { ok: false, reason: `unsupported repro script type: ${scriptName}` };
+
+	if (!(await interpreterAvailable(runFor, fixTree, command[0]))) {
+		return { ok: false, reason: `repro interpreter "${command[0]}" is not available in this environment; ${INTERPRETER_HINT}` };
+	}
 
 	const fixRun = await runFor(fixTree)(command, timeoutMs);
 	if (fixRun.code !== 0) {

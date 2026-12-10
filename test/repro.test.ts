@@ -132,6 +132,7 @@ describe("reproduction verification", () => {
 				...trees,
 				runFor: (dir) => async (command, timeoutMs) => {
 					runs.push({ dir, command, timeoutMs });
+					if (command[1] === "--version") return { code: 0, output: "interpreter ok" };
 					const isBase = dir === trees.baseTree;
 					return { code: isBase ? 1 : 0, output: isBase ? "repro failed" : "repro passed" };
 				},
@@ -144,10 +145,35 @@ describe("reproduction verification", () => {
 			expect(result.evidence.fixRun).toBe("exit 0\nrepro passed");
 			expect(result.evidence.baseRun).toBe("exit 1\nrepro failed");
 		}
-		expect(runs).toHaveLength(2);
-		expect(runs[0]?.dir).toContain("fix");
-		expect(runs[1]?.dir).toContain("base");
+		// availability probe first, then the two script runs
+		expect(runs).toHaveLength(3);
+		expect(runs[0]?.command).toEqual(["node", "--version"]);
+		expect(runs[1]?.dir).toContain("fix");
+		expect(runs[2]?.dir).toContain("base");
 		expect(runs.every((entry) => entry.command[0] === "node")).toBe(true);
 		expect(runs.every((entry) => entry.timeoutMs > 0)).toBe(true);
+	});
+
+	it("fails fast with an actionable reason when the interpreter is missing", async () => {
+		const repo = await makeRepo({ stats: FIXED_STATS, repro: REPRO_CJS });
+		const scriptRuns: string[][] = [];
+
+		const result = await withTrees(repo, (trees) =>
+			verifyReproduction({
+				...trees,
+				runFor: () => async (command) => {
+					if (command[1] === "--version") return { code: 127, output: "command not found" };
+					scriptRuns.push(command);
+					return { code: 0, output: "" };
+				},
+			}),
+		);
+
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.reason).toContain(`interpreter "node" is not available`);
+			expect(result.reason).toContain("commit a repro script in a language this environment supports");
+		}
+		expect(scriptRuns).toHaveLength(0);
 	});
 });
