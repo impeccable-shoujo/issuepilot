@@ -12,9 +12,11 @@
 
 FROM node:24-slim
 
-# git for clone/branch/push, gh for the GitHub API layer.
+# git for clone/branch/push, gh for the GitHub API layer. A C toolchain is
+# needed because uv may select a newer Python whose wheels are not published
+# yet, forcing some dependencies to build from source in the evidence tree.
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends git gh ca-certificates python3 python-is-python3 \
+	&& apt-get install -y --no-install-recommends git gh ca-certificates python3 python-is-python3 gcc libc6-dev \
 	&& rm -rf /var/lib/apt/lists/*
 
 # uv resolves each repo's own Python and dependencies at verification time.
