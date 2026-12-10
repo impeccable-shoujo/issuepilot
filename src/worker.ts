@@ -7,6 +7,7 @@
 
 import { rm } from "node:fs/promises";
 import { relative, sep } from "node:path";
+import { resetScratchpad, scratchpadChars } from "./agent/scratchpad.ts";
 import { type ContainerRuntime, createFixSession } from "./agent/session.ts";
 import { type CommandRunner, containerCommandRunner, hostCommandRunner } from "./command-run.ts";
 import type { RunConfig } from "./config.ts";
@@ -45,7 +46,7 @@ export { parseOutcome };
 
 /** The message shape the worker reads from a session; structural so tests can inject fakes. */
 export interface WorkerMessage extends UsageMessage {
-	content?: string | ReadonlyArray<{ type: string; text?: string }>;
+	content?: string | ReadonlyArray<{ type: string; text?: string; name?: string }>;
 }
 
 export interface WorkerSession {
@@ -172,6 +173,29 @@ function failureCategory(outcome: AgentOutcome): FailureCategory {
 	return "other";
 }
 
+/**
+ * Tool calls counted for the run record's A/B decomposition metrics: the
+ * exploration tools (read/grep/bash) plus the memory tools. scratchpad_read
+ * and scratchpad_write fold into one `scratchpad` key; other tools are not
+ * recorded.
+ */
+function countToolCalls(messages: readonly WorkerMessage[]): RunRecord["toolCalls"] {
+	const counts: NonNullable<RunRecord["toolCalls"]> = {};
+	for (const message of messages) {
+		if (message.role !== "assistant" || !message.content || typeof message.content === "string") continue;
+		for (const block of message.content) {
+			if (block.type !== "toolCall") continue;
+			const name =
+				block.name === "scratchpad_read" || block.name === "scratchpad_write"
+					? "scratchpad"
+					: (block.name as "read" | "grep" | "bash" | "repo_map" | undefined);
+			if (name !== "read" && name !== "grep" && name !== "bash" && name !== "repo_map" && name !== "scratchpad") continue;
+			counts[name] = (counts[name] ?? 0) + 1;
+		}
+	}
+	return counts;
+}
+
 /** The six-phase plan posted when the bot claims an issue. */
 const CLAIM_PLAN = [
 	"1. Understand the issue and the relevant code",
@@ -239,6 +263,10 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		record.costUsd = created?.rates ? estimateCostUsd(totals, created.rates) : totals.costUsd;
 		record.tokens = { input: totals.input, output: totals.output, cacheRead: totals.cacheRead, cacheWrite: totals.cacheWrite };
 		record.blockedCommands = gateState.blocked;
+		// Memory-feature attribution fields, written only when enabled so the
+		// default-off record shape stays unchanged.
+		if (config.scratchpad) record.scratchpadChars = await scratchpadChars(worktree);
+		if (config.scratchpad || config.contextFile) record.toolCalls = countToolCalls(created?.session.state.messages ?? []);
 		// A full disk or a broken runs dir must not erase the failure comment and
 		// the verdict: log it and return the in-memory record.
 		let recordPath: string | undefined;
@@ -323,6 +351,9 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			? { exec: container.exec, run: container.run, searchTool: container.searchTool }
 			: undefined;
 
+		// The scratchpad is run-internal: a fresh clone already starts without
+		// the notes file, the removal is the belt to that suspenders.
+		if (config.scratchpad) await resetScratchpad(worktree);
 		const { session, dispose, rates } = await deps.createSession({
 			cwd: worktree,
 			config,

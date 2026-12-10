@@ -31,6 +31,7 @@ import type { TokenRates } from "../usage.ts";
 import { ratesFromModelCost } from "../usage.ts";
 import { webToolsExtension } from "../web-tools/index.ts";
 import { buildSystemPrompt, type IssueInput } from "./prompt.ts";
+import { createScratchpadTools, SCRATCHPAD_TOOL_NAMES } from "./scratchpad.ts";
 
 export interface CreatedSession {
 	session: Awaited<ReturnType<typeof createAgentSession>>["session"];
@@ -40,6 +41,16 @@ export interface CreatedSession {
 }
 
 const TOOL_SET = ["read", "bash", "edit", "write", "grep", "todo", "fetch", "search"] as const;
+
+/**
+ * Tool names the session may call. pi filters every registered tool — built-in
+ * and extension-registered alike — through this allowlist, so optional tools
+ * must be appended here exactly when their feature switch is on, or they are
+ * silently dropped.
+ */
+export function resolveSessionToolNames(options: { tools: readonly string[]; scratchpad?: boolean }): string[] {
+	return options.scratchpad ? [...options.tools, ...SCRATCHPAD_TOOL_NAMES] : [...options.tools];
+}
 
 /**
  * Best bash for host-mode sessions on Windows, or undefined to let pi resolve.
@@ -159,6 +170,9 @@ export async function createFixSession(options: {
 		toolOverrideExtension(wiring.overrides),
 		{ name: "issuepilot-web-tools", factory: webToolsExtension, hidden: true },
 	];
+	if (config.scratchpad) {
+		extensions.push(toolOverrideExtension(createScratchpadTools(cwd)));
+	}
 
 	const resourceLoader = new DefaultResourceLoader({
 		cwd,
@@ -195,7 +209,7 @@ export async function createFixSession(options: {
 		agentDir: getAgentDir(),
 		model,
 		modelRuntime,
-		tools: wiring.tools,
+		tools: resolveSessionToolNames({ tools: wiring.tools, scratchpad: config.scratchpad }),
 		thinkingLevel: config.thinkingLevel,
 		resourceLoader,
 		sessionManager: SessionManager.inMemory(cwd),

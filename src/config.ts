@@ -32,6 +32,8 @@ export interface RunConfig {
 	contextFile: string | undefined;
 	/** Hard cap in characters for the project context file content. */
 	contextMaxChars: number;
+	/** Run-internal scratchpad (`.issuepilot/notes.md`) with read/write tools; off by default. */
+	scratchpad: boolean;
 	/** Directory for run records (JSON). */
 	runsDir: string;
 	/** Directory for task worktrees. */
@@ -132,6 +134,7 @@ export function resolveConfig(options: {
 		setupCommand: process.env.ISSUEPILOT_SETUP_COMMAND,
 		contextFile: process.env.ISSUEPILOT_CONTEXT_FILE?.trim() || undefined,
 		contextMaxChars: envNumber(process.env.ISSUEPILOT_CONTEXT_MAX_CHARS, DEFAULT_CONTEXT_MAX_CHARS),
+		scratchpad: process.env.ISSUEPILOT_SCRATCHPAD === "1",
 		runsDir: options.runsDir ?? process.env.ISSUEPILOT_RUNS_DIR ?? "runs",
 		workDir: options.workDir ?? process.env.ISSUEPILOT_WORK_DIR ?? "work",
 		cleanupWorktrees: options.cleanupWorktrees ?? process.env.ISSUEPILOT_CLEANUP_WORKTREES !== "0",

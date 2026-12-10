@@ -320,6 +320,54 @@ describe("project context pipeline", () => {
 	});
 });
 
+describe("scratchpad pipeline", () => {
+	it("records scratchpad size and tool calls when enabled", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([
+			{
+				role: "assistant",
+				content: [
+					{ type: "toolCall", name: "scratchpad_write" },
+					{ type: "toolCall", name: "scratchpad_read" },
+					{ type: "toolCall", name: "read" },
+					{ type: "toolCall", name: "grep" },
+					{ type: "toolCall", name: "bash" },
+					{ type: "text", text: "work done\nRESULT: FIXED guard empty input" },
+				],
+				usage: { cost: { total: 0.1 }, input: 100, output: 20, cacheRead: 0, cacheWrite: 0 },
+			},
+		]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		// The agent writes its notes during the session; createSession observes
+		// the post-reset worktree, so writing here simulates exactly that.
+		deps.createSession = async (sessionOptions) => {
+			calls.sessionOptions.push(sessionOptions);
+			await mkdir(join(sessionOptions.cwd, ".issuepilot"), { recursive: true });
+			await writeFile(join(sessionOptions.cwd, ".issuepilot", "notes.md"), "confirmed notes");
+			return { session, rates: undefined, dispose: () => {} };
+		};
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
+		config.scratchpad = true;
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.scratchpadChars).toBe("confirmed notes".length);
+		expect(result.record.toolCalls).toEqual({ scratchpad: 2, read: 1, grep: 1, bash: 1 });
+	});
+
+	it("records nothing when the scratchpad is off", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.scratchpadChars).toBeUndefined();
+		expect(result.record.toolCalls).toBeUndefined();
+	});
+});
+
 const _gateState: SafetyGateState = { blocked: [] };
 
 // Tests must never write into the repository's runs/ or work/ directories:

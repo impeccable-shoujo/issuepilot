@@ -10,6 +10,7 @@ import { execFile } from "node:child_process";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readlink, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { SCRATCHPAD_PATH } from "./agent/scratchpad.ts";
 
 export interface GitOptions {
 	/** GitHub token for clone and push; optional for read-only operations. */
@@ -218,7 +219,8 @@ async function copyPath(from: string, to: string): Promise<void> {
  * Mirror the agent's changes into the trusted worktree: modified files are
  * copied, deletions are removed, untracked files are added. Only file content
  * crosses the boundary — the agent's `.git` directory never does, so hooks,
- * config, remotes, and index state cannot follow it.
+ * config, remotes, and index state cannot follow it. The scratchpad is the
+ * bot's reserved run-internal path and never crosses.
  */
 export async function copyWorkingTreeChanges(
 	sourceDir: string,
@@ -227,6 +229,7 @@ export async function copyWorkingTreeChanges(
 	untracked: string[],
 ): Promise<void> {
 	for (const change of changes) {
+		if (change.path === SCRATCHPAD_PATH) continue;
 		const to = safeJoin(targetDir, change.path);
 		if (change.status === "D") {
 			await rm(to, { recursive: true, force: true });
@@ -236,7 +239,7 @@ export async function copyWorkingTreeChanges(
 	}
 	const changed = new Set(changes.map((change) => change.path));
 	for (const path of untracked) {
-		if (changed.has(path)) continue;
+		if (changed.has(path) || path === SCRATCHPAD_PATH) continue;
 		await copyPath(safeJoin(sourceDir, path), safeJoin(targetDir, path));
 	}
 }
@@ -395,6 +398,10 @@ export async function addedFiles(dir: string, base: string): Promise<string[]> {
 
 export async function collectChanges(dir: string, base: string): Promise<GitChange> {
 	await sanitizeGitConfig(dir);
+	// The scratchpad is a reserved run-internal path (like repro scripts are an
+	// intentional one): delete it before `add --all` so it can never enter the
+	// diff, the commit, or the PR, whatever the agent wrote there.
+	await rm(join(dir, SCRATCHPAD_PATH), { force: true });
 	await run(["add", "--all"], { cwd: dir, token: undefined });
 	const stat = await run(["diff", base, "--stat"], { cwd: dir, token: undefined });
 	return { dirty: stat.trim().length > 0, stat: stat.trim() };

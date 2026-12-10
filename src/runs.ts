@@ -96,6 +96,13 @@ export interface RunRecord {
 	blockedCommands: string[];
 	/** Character count of the loaded explicit project context file, when ISSUEPILOT_CONTEXT_FILE is set and the file loaded. */
 	contextFileChars?: number;
+	/** Character count of the run scratchpad content at finish, when ISSUEPILOT_SCRATCHPAD is on; undefined when empty. */
+	scratchpadChars?: number;
+	/**
+	 * Worker-counted tool calls at finish, written only when a memory feature
+	 * is enabled — the A/B decomposition metric for exploration cost.
+	 */
+	toolCalls?: Partial<Record<"read" | "grep" | "bash" | "repo_map" | "scratchpad", number>>;
 }
 
 function pad(n: number): string {

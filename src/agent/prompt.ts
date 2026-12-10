@@ -45,22 +45,29 @@ function truncate(text: string, maxChars: number, label: string): string {
  * The RESULT line is a worker contract: the last line of the final message.
  * `options.projectContext` is the pre-rendered explicit context-file block
  * (already delimited and capped by the worker); it sits before the issue so
- * untrusted issue data stays the last thing the model reads. Omitting it
- * leaves the prompt byte-identical to the no-context behavior.
+ * untrusted issue data stays the last thing the model reads. `options.scratchpad`
+ * adds the one-line hint for the run-internal notes file. Omitting both leaves
+ * the prompt byte-identical to the no-memory behavior.
  */
-export function buildSystemPrompt(issue: IssueInput, options: { projectContext?: string } = {}): string {
+export function buildSystemPrompt(
+	issue: IssueInput,
+	options: { projectContext?: string; scratchpad?: boolean } = {},
+): string {
 	const comments =
 		issue.comments.length > 0
 			? `\n\nComments:\n${issue.comments.map((comment) => truncate(comment, MAX_COMMENT_CHARS, "comment")).join("\n")}`
 			: "";
 	const contextBlock = options.projectContext ? `${options.projectContext}\n\n` : "";
+	const scratchpadHint = options.scratchpad
+		? `\nScratchpad: .issuepilot/notes.md is your private notepad — it starts empty each run, survives context compaction, is capped at 4,000 characters, and is never committed. Record confirmed facts, ruled-out hypotheses, and the root cause with key paths there via scratchpad_write, and read it back with scratchpad_read whenever context was compacted.`
+		: "";
 	return `You are a software engineer fixing GitHub issue #${issue.number} in ${issue.repo}.
 
 ${contextBlock}Issue #${issue.number}: ${truncate(issue.title, MAX_TITLE_CHARS, "title")}
 
 ${truncate(issue.body || "(no description)", MAX_BODY_CHARS, "issue body")}${comments}
 
-${GUIDELINES}
+${GUIDELINES}${scratchpadHint}
 
 End your final message with exactly one of these lines as its last line (a RESULT line anywhere else is ignored):
 RESULT: FIXED <one sentence describing the change>

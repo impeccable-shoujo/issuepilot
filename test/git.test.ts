@@ -167,6 +167,25 @@ describe("git plumbing", () => {
 		expect(sha).not.toBe(base);
 	});
 
+	it("never commits the scratchpad into the diff or the fix commit", async () => {
+		await makeClone();
+		const base = await captureBase(cloneDir);
+		await createFixBranch(cloneDir, "issuepilot/issue-42-scratch");
+		await exec("node", ["-e", "require('fs').writeFileSync('src.ts', 'fixed\\n')"], { cwd: cloneDir });
+		await mkdir(join(cloneDir, ".issuepilot"), { recursive: true });
+		await writeFile(join(cloneDir, ".issuepilot", "notes.md"), "private run notes\n");
+
+		const changes = await collectChanges(cloneDir, base);
+		expect(changes.dirty).toBe(true);
+		expect(changes.stat).toContain("src.ts");
+		expect(changes.stat).not.toContain("notes.md");
+
+		await commitFix(cloneDir, 42, "guard empty input", base);
+		const names = await git(cloneDir, "show", "--name-only", "--pretty=format:");
+		expect(names).not.toContain(".issuepilot/notes.md");
+		expect(names).toContain("src.ts");
+	});
+
 	it("reads the remote default branch", async () => {
 		expect(await defaultBranch(cloneDir)).toBe("main");
 	});
@@ -291,6 +310,38 @@ describe("trusted clone seeding", () => {
 			expect(await readFile(join(target, "dirty.txt"), "utf8")).toBe("uncommitted fix\n");
 			expect(await readFile(join(target, "untracked.txt"), "utf8")).toBe("new file\n");
 			expect(existsSync(join(target, "deleted.txt"))).toBe(false);
+		} finally {
+			await rm(source, { recursive: true, force: true });
+			await rm(parent, { recursive: true, force: true });
+		}
+	});
+
+	it("never copies the scratchpad into the trusted clone", async () => {
+		const source = await mkdtemp(join(tmpdir(), "issuepilot-source-"));
+		const parent = await mkdtemp(join(tmpdir(), "issuepilot-target-"));
+		const target = join(parent, "clone");
+		try {
+			await initRepo(source);
+			await writeFile(join(source, "base.txt"), "base\n");
+			await git(source, "add", "--all");
+			await git(source, "commit", "-m", "base");
+			const base = await captureBase(source);
+			await createFixBranch(source, "issuepilot/issue-1");
+
+			await writeFile(join(source, "base.txt"), "fixed\n");
+			// An agent-committed scratchpad must not cross either.
+			await mkdir(join(source, ".issuepilot"), { recursive: true });
+			await writeFile(join(source, ".issuepilot", "notes.md"), "private\n");
+			await git(source, "add", "--all");
+			await git(source, "commit", "-m", "fix plus scratchpad");
+
+			await exec("git", ["clone", source, target]);
+			await git(target, "checkout", base);
+
+			await applyAgentChanges({ sourceWorktree: source, targetWorktree: target, base });
+
+			expect(await readFile(join(target, "base.txt"), "utf8")).toBe("fixed\n");
+			expect(existsSync(join(target, ".issuepilot", "notes.md"))).toBe(false);
 		} finally {
 			await rm(source, { recursive: true, force: true });
 			await rm(parent, { recursive: true, force: true });

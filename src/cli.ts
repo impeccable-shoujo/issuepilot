@@ -51,6 +51,9 @@ Environment:
                               (e.g. .issuepilot/context.md); must be tracked
                               in the target repository, embedded as data
   ISSUEPILOT_CONTEXT_MAX_CHARS  character cap for the context file (default 8000)
+  ISSUEPILOT_SCRATCHPAD      set to 1 to give the agent a run-internal
+                              scratchpad (.issuepilot/notes.md) that survives
+                              compaction and is never committed
   ISSUEPILOT_COMMENT          set to 0 to stop posting progress comments
   ISSUEPILOT_GIT_PROTOCOL     https (default) or ssh, for clone and push
   ISSUEPILOT_EXEC_IMAGE       Docker image for per-run container isolation: the
