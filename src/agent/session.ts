@@ -148,8 +148,10 @@ export async function createFixSession(options: {
 	gateState: SafetyGateState;
 	/** Container-backed tool runtime; unset runs every tool against the local host. */
 	containerRuntime?: ContainerRuntime;
+	/** Prompt-ready project-context block (already delimited); unset embeds nothing. */
+	projectContext?: string;
 }): Promise<CreatedSession> {
-	const { cwd, config, issue, gateState, containerRuntime } = options;
+	const { cwd, config, issue, gateState, containerRuntime, projectContext } = options;
 
 	const wiring = resolveToolWiring(cwd, containerRuntime);
 	const extensions: InlineExtension[] = [
@@ -167,7 +169,7 @@ export async function createFixSession(options: {
 		noThemes: true,
 		noContextFiles: true,
 		extensionFactories: extensions,
-		systemPrompt: buildSystemPrompt(issue),
+		systemPrompt: buildSystemPrompt(issue, { projectContext }),
 	});
 	await resourceLoader.reload();
 

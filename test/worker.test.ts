@@ -44,7 +44,7 @@ function makeDeps(options: {
 		removed: string[];
 		suites: string[];
 		containers: string[];
-		sessionOptions: Array<{ containerRuntime?: unknown }>;
+		sessionOptions: Array<{ containerRuntime?: unknown; projectContext?: string }>;
 		reproRunners: unknown[];
 		trusted: string[];
 		evidence: string[];
@@ -170,6 +170,7 @@ function makeDeps(options: {
 			calls.sessionOptions.push(sessionOptions);
 			return { session: options.session, rates: options.rates, dispose: () => {} };
 		},
+		loadContextFile: async () => ({ status: "missing", path: ".issuepilot/context.md" }),
 		now: () => 1_000,
 		randomId: () => "xyz",
 	};
@@ -282,6 +283,40 @@ describe("replay pipeline", () => {
 		expect(calls.git.some((entry) => entry.startsWith("fetch"))).toBe(false);
 		expect(calls.prs.length).toBe(1);
 		expect(calls.git.some((entry) => entry.startsWith("push issuepilot/issue-42"))).toBe(true);
+	});
+});
+
+describe("project context pipeline", () => {
+	it("passes the loaded context block to the session and records its size", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		deps.loadContextFile = async () => ({
+			status: "loaded",
+			path: ".issuepilot/context.md",
+			chars: 123,
+			truncated: false,
+			text: "<project-context path=\".issuepilot/context.md\">data</project-context>",
+		});
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
+		config.contextFile = ".issuepilot/context.md";
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.contextFileChars).toBe(123);
+		expect(calls.sessionOptions[0].projectContext).toContain("project-context");
+	});
+
+	it("loads nothing and records nothing when the context file is not configured", async () => {
+		const { runIssue } = await import("../src/worker.ts");
+		const session = fakeSession([assistantMessage("work done\nRESULT: FIXED guard empty input")]);
+		const { deps, calls } = makeDeps({ session, changes: { dirty: true, stat: " src/x.ts | 2 +" } });
+		const config = testConfig({ repo: "owner/repo", issue: 42, comment: false });
+
+		const result = await runIssue(config, deps);
+
+		expect(result.record.contextFileChars).toBeUndefined();
+		expect(calls.sessionOptions[0].projectContext).toBeUndefined();
 	});
 });
 

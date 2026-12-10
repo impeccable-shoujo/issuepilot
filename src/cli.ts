@@ -47,6 +47,10 @@ Environment:
   ISSUEPILOT_TEST_COMMAND     explicit suite command (default: auto-detect)
   ISSUEPILOT_SETUP_COMMAND    setup command run in each evidence snapshot
                               before the suite (e.g. "npm ci")
+  ISSUEPILOT_CONTEXT_FILE     explicit project context file, repo-relative
+                              (e.g. .issuepilot/context.md); must be tracked
+                              in the target repository, embedded as data
+  ISSUEPILOT_CONTEXT_MAX_CHARS  character cap for the context file (default 8000)
   ISSUEPILOT_COMMENT          set to 0 to stop posting progress comments
   ISSUEPILOT_GIT_PROTOCOL     https (default) or ssh, for clone and push
   ISSUEPILOT_EXEC_IMAGE       Docker image for per-run container isolation: the

@@ -43,15 +43,20 @@ function truncate(text: string, maxChars: number, label: string): string {
 /**
  * Build the agent system prompt for one issue.
  * The RESULT line is a worker contract: the last line of the final message.
+ * `options.projectContext` is the pre-rendered explicit context-file block
+ * (already delimited and capped by the worker); it sits before the issue so
+ * untrusted issue data stays the last thing the model reads. Omitting it
+ * leaves the prompt byte-identical to the no-context behavior.
  */
-export function buildSystemPrompt(issue: IssueInput): string {
+export function buildSystemPrompt(issue: IssueInput, options: { projectContext?: string } = {}): string {
 	const comments =
 		issue.comments.length > 0
 			? `\n\nComments:\n${issue.comments.map((comment) => truncate(comment, MAX_COMMENT_CHARS, "comment")).join("\n")}`
 			: "";
+	const contextBlock = options.projectContext ? `${options.projectContext}\n\n` : "";
 	return `You are a software engineer fixing GitHub issue #${issue.number} in ${issue.repo}.
 
-Issue #${issue.number}: ${truncate(issue.title, MAX_TITLE_CHARS, "title")}
+${contextBlock}Issue #${issue.number}: ${truncate(issue.title, MAX_TITLE_CHARS, "title")}
 
 ${truncate(issue.body || "(no description)", MAX_BODY_CHARS, "issue body")}${comments}
 

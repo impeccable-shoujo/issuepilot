@@ -181,6 +181,12 @@ export async function untrackedPaths(dir: string): Promise<string[]> {
 	return output.split("\0").filter((path) => path.length > 0);
 }
 
+/** Whether a repo-relative path is tracked in the index (so a fresh clone has it). */
+export async function isTrackedFile(dir: string, path: string): Promise<boolean> {
+	const output = await run(["ls-files", "--", path], { cwd: dir, token: undefined });
+	return output.trim().length > 0;
+}
+
 function safeJoin(root: string, relativePath: string): string {
 	const target = resolve(root, relativePath);
 	const rel = relative(resolve(root), target);

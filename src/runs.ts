@@ -94,6 +94,8 @@ export interface RunRecord {
 	tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };
 	/** Dangerous commands the safety gate blocked. */
 	blockedCommands: string[];
+	/** Character count of the loaded explicit project context file, when ISSUEPILOT_CONTEXT_FILE is set and the file loaded. */
+	contextFileChars?: number;
 }
 
 function pad(n: number): string {

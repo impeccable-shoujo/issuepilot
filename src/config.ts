@@ -28,6 +28,10 @@ export interface RunConfig {
 	suiteTimeoutMinutes: number;
 	/** Optional command run in each evidence snapshot before the test suite. */
 	setupCommand: string | undefined;
+	/** Explicit project context file (repo-relative); unset loads nothing. Must be tracked in the target repository. */
+	contextFile: string | undefined;
+	/** Hard cap in characters for the project context file content. */
+	contextMaxChars: number;
 	/** Directory for run records (JSON). */
 	runsDir: string;
 	/** Directory for task worktrees. */
@@ -54,6 +58,7 @@ export const DEFAULT_BUDGET_USD = 0.5;
 export const DEFAULT_BUDGET_TOKENS = 500_000;
 export const DEFAULT_TIMEOUT_MINUTES = 60;
 export const DEFAULT_SUITE_TIMEOUT_MINUTES = 10;
+export const DEFAULT_CONTEXT_MAX_CHARS = 8000;
 
 function envNumber(value: string | undefined, fallback: number): number {
 	const parsed = Number(value);
@@ -125,6 +130,8 @@ export function resolveConfig(options: {
 		timeoutMinutes: options.timeoutMinutes ?? envNumber(process.env.ISSUEPILOT_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES),
 		suiteTimeoutMinutes: envNumber(process.env.ISSUEPILOT_SUITE_TIMEOUT_MINUTES, DEFAULT_SUITE_TIMEOUT_MINUTES),
 		setupCommand: process.env.ISSUEPILOT_SETUP_COMMAND,
+		contextFile: process.env.ISSUEPILOT_CONTEXT_FILE?.trim() || undefined,
+		contextMaxChars: envNumber(process.env.ISSUEPILOT_CONTEXT_MAX_CHARS, DEFAULT_CONTEXT_MAX_CHARS),
 		runsDir: options.runsDir ?? process.env.ISSUEPILOT_RUNS_DIR ?? "runs",
 		workDir: options.workDir ?? process.env.ISSUEPILOT_WORK_DIR ?? "work",
 		cleanupWorktrees: options.cleanupWorktrees ?? process.env.ISSUEPILOT_CLEANUP_WORKTREES !== "0",

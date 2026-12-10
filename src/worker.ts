@@ -11,6 +11,8 @@ import { type ContainerRuntime, createFixSession } from "./agent/session.ts";
 import { type CommandRunner, containerCommandRunner, hostCommandRunner } from "./command-run.ts";
 import type { RunConfig } from "./config.ts";
 import { type RunningContainer, startContainer } from "./container.ts";
+import type { ContextFileResult } from "./context-file.ts";
+import { contextFileText, loadContextFile, logContextFileResult } from "./context-file.ts";
 import { checkDiffSurface } from "./diffguard.ts";
 import {
 	addedFiles,
@@ -104,7 +106,11 @@ export interface WorkerDeps {
 		issue: { repo: string; number: number; title: string; body: string; comments: string[] };
 		gateState: SafetyGateState;
 		containerRuntime?: ContainerRuntime;
+		/** Prompt-ready project-context block; unset embeds nothing. */
+		projectContext?: string;
 	}) => Promise<CreatedSession>;
+	/** Explicit context-file loader; injectable so tests run without git. */
+	loadContextFile: typeof loadContextFile;
 	now: () => number;
 	randomId: () => string;
 }
@@ -139,6 +145,7 @@ export const DEFAULT_DEPS: WorkerDeps = {
 	startContainer,
 	stopContainer: (container) => container.stop(),
 	createSession: createFixSession,
+	loadContextFile,
 	now: () => Date.now(),
 	randomId: () => Math.random().toString(36).slice(2, 8),
 };
@@ -292,6 +299,18 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 		const base = await deps.git.captureBase(worktree);
 		record.baseCommit = base;
 
+		// Explicit project context (ISSUEPILOT_CONTEXT_FILE): one tracked,
+		// human-maintained file from the clone, embedded as untrusted data.
+		// Unset loads nothing and stays silent; configured-but-missing and
+		// configured-but-untracked both warn, or phase 1 would "work" while
+		// never loading anything.
+		let contextResult: ContextFileResult | undefined;
+		if (config.contextFile) {
+			contextResult = await deps.loadContextFile({ worktree, path: config.contextFile, maxChars: config.contextMaxChars });
+			logContextFileResult(contextResult);
+			if (contextResult.status === "loaded") record.contextFileChars = contextResult.chars;
+		}
+
 		// Per-task container isolation: when configured, every tool the session
 		// runs — bash, read, edit, write, grep — executes inside a dedicated
 		// container with the worktree mounted; the safety gate stays on as a
@@ -310,6 +329,7 @@ export async function runIssue(config: RunConfig, deps: WorkerDeps = DEFAULT_DEP
 			issue: { repo: config.repo, number: issue.number, title: issue.title, body: issue.body, comments: renderComments(issue) },
 			gateState,
 			containerRuntime,
+			projectContext: contextFileText(contextResult),
 		});
 		created = { session, rates, dispose };
 
