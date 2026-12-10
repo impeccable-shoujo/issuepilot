@@ -1,0 +1,13 @@
+.git
+.github
+.workbuddy
+node_modules
+runs
+work
+.env
+.env.*
+!.env.example
+test
+does
+.screenshots
+*.md

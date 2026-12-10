@@ -63,7 +63,12 @@ export function createServeServer(serve: ServeConfig, deps: Partial<ServeDeps> =
 	// Resolve once when the listener starts. A run must never depend on
 	// process.env at execution time: earlier deliveries may have changed it,
 	// and every delivery needs the same worker-held credentials.
-	const baseConfig = resolveConfig({ repo: "", issue: 0, execImage: serve.execImage });
+	const baseConfig = resolveConfig({
+		repo: "",
+		issue: 0,
+		execImage: serve.execImage,
+		allowHostExec: serve.allowHostExec,
+	});
 	const rememberDelivery = createDeliveryDeduper();
 
 	const server = createServer((request, response) => {

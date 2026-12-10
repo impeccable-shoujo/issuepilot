@@ -1,5 +1,8 @@
+# syntax=docker/dockerfile:1
 # IssuePilot sandbox image: one task runs in one container of this image.
 # Build:  docker build -t issuepilot .
+# Behind an intercepting proxy, add:
+#   --secret id=proxy-ca,src=<path-to-ca-bundle.pem>
 # Run:    docker run --rm \
 #           -e GITHUB_TOKEN=... \
 #           -e ISSUEPILOT_MODEL=anthropic/claude-sonnet-4-5 \
@@ -17,7 +20,11 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
+# The optional CA is only mounted during npm ci: intercepting proxies need it
+# to verify the registry, but no certificate should be baked into the image.
+RUN --mount=type=secret,id=proxy-ca,target=/tmp/proxy-ca.pem,required=false \
+	if [ -s /tmp/proxy-ca.pem ]; then export NODE_EXTRA_CA_CERTS=/tmp/proxy-ca.pem; fi && \
+	npm ci --ignore-scripts
 
 COPY src/ src/
 COPY tsconfig.json vitest.config.ts ./

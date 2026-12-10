@@ -138,8 +138,8 @@ placeholders stay unset.
 | `ISSUEPILOT_WORK_DIR` | `work` | Directory for task worktrees |
 | `ISSUEPILOT_CLEANUP_WORKTREES` | `1` (`0` keeps them) | Remove worktrees of successful and budget-aborted runs; failed runs always keep theirs for inspection |
 | `ISSUEPILOT_GIT_PROTOCOL` | `https` (`ssh` uses local keys) | Transport for clone and push |
-| `ISSUEPILOT_EXEC_IMAGE` | required (`run` and `serve`) | Docker image for per-run full-session isolation: every agent tool (bash, read, edit, write, grep) and the repro/suite reruns execute inside a container with the worktree mounted. `run` may opt out with `--allow-host-exec` |
-| `ISSUEPILOT_ALLOW_HOST_EXEC` | unset | Set to `1` to allow `run` without a container image; untrusted issue content then runs as the worker user |
+| `ISSUEPILOT_EXEC_IMAGE` | required (`run`, and `serve` unless host-exec opted in) | Docker image for per-run full-session isolation: every agent tool (bash, read, edit, write, grep) and the repro/suite reruns execute inside a container with the worktree mounted. `run` and `serve` may opt out with `--allow-host-exec` |
+| `ISSUEPILOT_ALLOW_HOST_EXEC` | unset | Set to `1` to allow `run`/`serve` without a container image; untrusted issue content then runs as the worker user. For `serve`, only opt in when the server itself runs in a container (see single-container deploy) |
 | `ISSUEPILOT_SHELL_PATH` | auto-detected on Windows | Explicit `bash.exe` for host-mode commands; use when Git Bash lives in a custom location and pi would otherwise pick the WSL shim |
 | `ISSUEPILOT_WEBHOOK_SECRET` | unset (required for `serve`) | Shared secret webhook deliveries are HMAC-verified against; the trust anchor of the trigger |
 | `ISSUEPILOT_WEBHOOK_PORT` | `8080` | Port for `issuepilot serve` |
@@ -149,7 +149,7 @@ placeholders stay unset.
 
 CLI flags override the environment: `--model`, `--budget-usd`,
 `--timeout-minutes`, `--exec-image`, `--allow-host-exec`, `--no-comment`, and
-for `serve`: `--port`, `--label`.
+for `serve`: `--port`, `--label`, `--exec-image`, `--allow-host-exec`.
 
 ### Docker sandbox
 
@@ -230,6 +230,30 @@ depth is capped at 100 (a full queue answers 503), and a restart drops queued
 deliveries, so re-label or re-deliver an issue to retrigger it. `docker logs
 issuepilot-serve` shows per-delivery decisions (triggered / ignored / rejected)
 and run progress.
+
+### Single container, one repository (`docker compose`)
+
+For a simpler deployment where the bot container itself is the isolation
+boundary — no Docker socket, no per-run sibling containers — use the included
+compose file. It runs one long-lived `serve` service restricted to a single
+repository via `ISSUEPILOT_ALLOWED_REPOS`:
+
+```bash
+cp .env.example .env   # fill GITHUB_TOKEN, ISSUEPILOT_API_KEY, MODEL, WEBHOOK_SECRET, REPO
+docker compose up -d --build
+docker compose logs -f issuepilot
+```
+
+Set `ISSUEPILOT_REPO=owner/repo` and `ISSUEPILOT_WEBHOOK_SECRET` in `.env`, and
+point that repository's webhook at `http://<host>:8080/webhook`. `compose.yml`
+sets `ISSUEPILOT_ALLOW_HOST_EXEC=1` and deliberately leaves the per-run image
+unset: agent tools run inside this container as the unprivileged `pilot` user,
+with no mount of the host Docker socket. This trades the stronger nested
+container boundary for a single deployable unit — safe only because the whole
+bot is already containerized and its credentials are filtered from every agent
+tool environment. If you need the stronger boundary, use the socket-based
+recipe above instead. `runs/` and `work/` are named volumes, so run records and
+worktrees survive `docker compose down` (without `-v`).
 
 ## Run records
 

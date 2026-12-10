@@ -26,7 +26,7 @@ interface RunFlags {
 
 const USAGE = `Usage:
   issuepilot run owner/repo#42 [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 60] [--exec-image image] [--allow-host-exec] [--no-comment]
-  issuepilot serve [--port 8080] [--label issuepilot] [--exec-image image]
+  issuepilot serve [--port 8080] [--label issuepilot] [--exec-image image] [--allow-host-exec]
   issuepilot eval [--repo owner/repo] [--model provider/model-id] [--since YYYY-MM-DD] [--include-replay]
   issuepilot replay <run-id> [--model provider/model-id] [--budget-usd 0.5] [--timeout-minutes 60] [--exec-image image] [--allow-host-exec]
 
@@ -167,8 +167,10 @@ function parseEvalFlags(argv: string[]): { repo?: string; model?: string; since?
 	return flags;
 }
 
-function parseServeFlags(argv: string[]): { port?: number; label?: string; execImage?: string } | { error: string } {
-	const flags: { port?: number; label?: string; execImage?: string } = {};
+function parseServeFlags(
+	argv: string[],
+): { port?: number; label?: string; execImage?: string; allowHostExec?: boolean } | { error: string } {
+	const flags: { port?: number; label?: string; execImage?: string; allowHostExec?: boolean } = {};
 	for (let index = 0; index < argv.length; index++) {
 		const arg = argv[index];
 		const value = argv[index + 1];
@@ -191,6 +193,9 @@ function parseServeFlags(argv: string[]): { port?: number; label?: string; execI
 				if (!value) return { error: "--exec-image requires a value" };
 				flags.execImage = value;
 				index++;
+				break;
+			case "--allow-host-exec":
+				flags.allowHostExec = true;
 				break;
 			default:
 				return { error: `unexpected argument: ${arg}` };

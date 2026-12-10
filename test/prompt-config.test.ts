@@ -150,6 +150,7 @@ describe("config", () => {
 				secret: "secret",
 				triggerLabel: "fix-me",
 				execImage: "node:24-slim",
+				allowHostExec: false,
 				allowedRepos: undefined,
 			});
 			expect(resolveServeConfig({ port: 3000, label: "pilot", execImage: "busybox" })).toEqual({
@@ -157,6 +158,7 @@ describe("config", () => {
 				secret: "secret",
 				triggerLabel: "pilot",
 				execImage: "busybox",
+				allowHostExec: false,
 				allowedRepos: undefined,
 			});
 			delete process.env.ISSUEPILOT_EXEC_IMAGE;
@@ -166,6 +168,28 @@ describe("config", () => {
 			delete process.env.ISSUEPILOT_WEBHOOK_PORT;
 			delete process.env.ISSUEPILOT_TRIGGER_LABEL;
 			delete process.env.ISSUEPILOT_EXEC_IMAGE;
+		}
+	});
+
+	it("allows serve without an image only with explicit host-exec opt-in", () => {
+		process.env.ISSUEPILOT_WEBHOOK_SECRET = "secret";
+		delete process.env.ISSUEPILOT_EXEC_IMAGE;
+		delete process.env.ISSUEPILOT_ALLOW_HOST_EXEC;
+		try {
+			expect(resolveServeConfig()).toMatchObject({ error: expect.stringContaining("ISSUEPILOT_EXEC_IMAGE") });
+			expect(resolveServeConfig({ allowHostExec: true })).toEqual({
+				port: 8080,
+				secret: "secret",
+				triggerLabel: "issuepilot",
+				execImage: undefined,
+				allowHostExec: true,
+				allowedRepos: undefined,
+			});
+			process.env.ISSUEPILOT_ALLOW_HOST_EXEC = "1";
+			expect(resolveServeConfig()).toMatchObject({ allowHostExec: true, execImage: undefined });
+		} finally {
+			delete process.env.ISSUEPILOT_WEBHOOK_SECRET;
+			delete process.env.ISSUEPILOT_ALLOW_HOST_EXEC;
 		}
 	});
 

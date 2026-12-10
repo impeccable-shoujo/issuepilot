@@ -10,6 +10,7 @@ const SERVE = {
 	secret: SECRET,
 	triggerLabel: "issuepilot",
 	execImage: "node:24-slim",
+	allowHostExec: false,
 	allowedRepos: undefined,
 };
 
@@ -71,6 +72,32 @@ describe("webhook server", () => {
 		expect(calls[0]?.repo).toBe("owner/repo");
 		expect(calls[0]?.issue).toBe(42);
 		expect(calls[0]?.execImage).toBe("node:24-slim");
+		finished.resolve();
+		await handle.queue.idle();
+		handle.server.close();
+	});
+
+	it("passes the host-exec opt-in to each run without an exec image", async () => {
+		const started = deferred();
+		const finished = deferred();
+		const calls: RunConfig[] = [];
+		const handle = createServeServer(
+			{ ...SERVE, execImage: undefined, allowHostExec: true },
+			{
+				runIssue: async (config) => {
+					calls.push(config);
+					started.resolve();
+					await finished.promise;
+				},
+				log: () => {},
+			},
+		);
+		const port = await new Promise<number>((resolve) => handle.server.listen(0, "127.0.0.1", () => resolve((handle.server.address() as AddressInfo).port)));
+		const body = issuePayload();
+		await post(port, "/webhook", body, triggerHeaders(body));
+		await started.promise;
+		expect(calls[0]?.execImage).toBeUndefined();
+		expect(calls[0]?.allowHostExec).toBe(true);
 		finished.resolve();
 		await handle.queue.idle();
 		handle.server.close();

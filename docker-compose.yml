@@ -1,0 +1,53 @@
+# One long-lived service watching one repository.
+# Usage:
+#   cp .env.example .env   # fill GITHUB_TOKEN, ISSUEPILOT_API_KEY, WEBHOOK_SECRET, MODEL
+#   docker compose up -d --build
+# Point the repo webhook at http://<host>:8080/webhook with the same secret.
+#
+# The bot itself is the isolation boundary: agent tools run inside this
+# container as the unprivileged `pilot` user, with no Docker socket and no
+# access to the host. Set ISSUEPILOT_ALLOW_HOST_EXEC=1 for that reason only.
+
+services:
+  issuepilot:
+    build: .
+    image: issuepilot:latest
+    container_name: issuepilot
+    restart: unless-stopped
+    command: serve
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      # Explicit opt-in: the container, not a nested one, is the security boundary.
+      ISSUEPILOT_ALLOW_HOST_EXEC: "1"
+      # Leave the per-run image unset; do not mount a Docker socket.
+      ISSUEPILOT_EXEC_IMAGE: ""
+      # Keep the listener on the mapped port even if .env sets another one.
+      ISSUEPILOT_WEBHOOK_PORT: "8080"
+      # This deployment manages exactly one repository. Override in .env or here.
+      ISSUEPILOT_ALLOWED_REPOS: "${ISSUEPILOT_REPO:-owner/repo}"
+    volumes:
+      - issuepilot-runs:/app/runs
+      - issuepilot-work:/app/work
+      # Custom provider definitions are gitignored and cannot be baked into the image.
+      # Remove this line if you use a built-in provider and have no models.local.json.
+      - ./models.local.json:/app/models.local.json:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "node -e \"fetch('http://127.0.0.1:'+(process.env.ISSUEPILOT_WEBHOOK_PORT||8080)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+          cpus: "1.5"
+
+volumes:
+  issuepilot-runs:
+  issuepilot-work:

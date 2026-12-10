@@ -151,8 +151,10 @@ export interface ServeConfig {
 	secret: string;
 	/** Issue label that triggers a fix run. */
 	triggerLabel: string;
-	/** Docker image for per-run isolation; required so untrusted code never runs on the host. */
-	execImage: string;
+	/** Docker image for per-run isolation; undefined when host execution is explicitly opted in. */
+	execImage: string | undefined;
+	/** Explicit opt-in to run agent tools on the server host (safe when the server itself is a container). */
+	allowHostExec: boolean;
 	/** Repositories allowed to trigger a run; undefined means no restriction. */
 	allowedRepos: readonly string[] | undefined;
 }
@@ -172,15 +174,19 @@ export function loadDotEnv(path = ".env"): void {
 
 /** Resolve the effective `serve` config. CLI flags override environment variables. */
 export function resolveServeConfig(
-	options: { port?: number; label?: string; execImage?: string } = {},
+	options: { port?: number; label?: string; execImage?: string; allowHostExec?: boolean } = {},
 ): ServeConfig | { error: string } {
 	const secret = process.env.ISSUEPILOT_WEBHOOK_SECRET?.trim();
 	if (!secret) {
 		return { error: "ISSUEPILOT_WEBHOOK_SECRET is required for `serve`: webhook deliveries are HMAC-verified against it" };
 	}
-	const execImage = (options.execImage ?? process.env.ISSUEPILOT_EXEC_IMAGE)?.trim();
-	if (!execImage) {
-		return { error: "ISSUEPILOT_EXEC_IMAGE is required for `serve`: every run must execute in a container, never on the worker host" };
+	const execImage = (options.execImage ?? process.env.ISSUEPILOT_EXEC_IMAGE)?.trim() || undefined;
+	const allowHostExec = options.allowHostExec ?? process.env.ISSUEPILOT_ALLOW_HOST_EXEC === "1";
+	if (!execImage && !allowHostExec) {
+		return {
+			error:
+				"ISSUEPILOT_EXEC_IMAGE is required for `serve` unless ISSUEPILOT_ALLOW_HOST_EXEC=1 is set explicitly (only safe when the server itself runs in a container)",
+		};
 	}
 	const port = options.port ?? envNumber(process.env.ISSUEPILOT_WEBHOOK_PORT, 8080);
 	const triggerLabel = options.label ?? process.env.ISSUEPILOT_TRIGGER_LABEL ?? "issuepilot";
@@ -190,5 +196,5 @@ export function resolveServeConfig(
 	if (rawRepos?.some((repo) => !/^[\w.-]+\/[\w.-]+$/.test(repo))) {
 		return { error: "ISSUEPILOT_ALLOWED_REPOS must be a comma-separated list of owner/repo values" };
 	}
-	return { port, secret, triggerLabel, execImage, allowedRepos: rawRepos };
+	return { port, secret, triggerLabel, execImage, allowHostExec, allowedRepos: rawRepos };
 }
