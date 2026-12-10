@@ -2,7 +2,7 @@
 
 日期：2026-12-10（重写版）
 
-状态：方案（未实现，待实施）。本版相对评审修订版做了三处结构性调整——① 阶段顺序重排：显式上下文文件与 run 内 scratchpad 优先，repo map 最后；② 去掉 repo map 的缓存层——`git ls-files` 是近乎零成本的确定性操作，不值得为它引入失效与损坏风险面；③ A/B 验收改为分解指标与配对 replay 中位数，并明确 replay 无法测 PR 打开率。原方案的安全边界、fail-open、语料要求与修复记忆边界全部保留。并在二次修订中补齐：scratchpad 的独立排除路径、lazy 工具调用后正文仍进入 history 的成本修正、工具调用计数与 issue 迁移的 A/B 基线、context 文件必须先由人提交进目标仓库。**四次修订（源码核查）纠正了三次修订的一个错误论断**：extension 注册的工具**同样受 `tools` 白名单过滤**（pi `agent-session.js` `_refreshToolRegistry` 对 extension 工具与 customTools 应用同一 `_isAllowedTool`；`tools` 参数经 `sdk.js` 直接映射为 `allowedToolNames`）——vendored `fetch`/`search` 正因此从未真正进入任何会话（已单独修复：加入 `TOOL_SET`，commit `16ca0a2`）。新工具（`scratchpad_read/write`、`repo_map`）必须在对应开关开启时加入 `tools` 名单；schema/hint 单请求 token 预算已修正为与总阈值相容。
+状态：已评审定稿（2026-12-10），待实施，按 §10 顺序执行、§11 记录进度。本版相对评审修订版做了三处结构性调整——① 阶段顺序重排：显式上下文文件与 run 内 scratchpad 优先，repo map 最后；② 去掉 repo map 的缓存层——`git ls-files` 是近乎零成本的确定性操作，不值得为它引入失效与损坏风险面；③ A/B 验收改为分解指标与配对 replay 中位数，并明确 replay 无法测 PR 打开率。原方案的安全边界、fail-open、语料要求与修复记忆边界全部保留。并在二次修订中补齐：scratchpad 的独立排除路径、lazy 工具调用后正文仍进入 history 的成本修正、工具调用计数与 issue 迁移的 A/B 基线、context 文件必须先由人提交进目标仓库。**四次修订（源码核查）纠正了三次修订的一个错误论断**：extension 注册的工具**同样受 `tools` 白名单过滤**（pi `agent-session.js` `_refreshToolRegistry` 对 extension 工具与 customTools 应用同一 `_isAllowedTool`；`tools` 参数经 `sdk.js` 直接映射为 `allowedToolNames`）——vendored `fetch`/`search` 正因此从未真正进入任何会话（已单独修复：加入 `TOOL_SET`，commit `16ca0a2`）。新工具（`scratchpad_read/write`、`repo_map`）必须在对应开关开启时加入 `tools` 名单；schema/hint 单请求 token 预算已修正为与总阈值相容。
 
 ## 1. 背景
 
@@ -455,3 +455,19 @@ ISSUEPILOT_REPO_MAP=1 ISSUEPILOT_REPO_MAP_MODE=prompt issuepilot replay <run-id>
 ④ 在中等规模公共仓库 + 现有小仓库语料上做配对 A/B，按分解指标决定是否默认开启；
 ⑤ 阶段 4：成功修复记忆（只有前几阶段稳定后再做）；
 ⑥ 每一步单独提交，更新 README / `.env.example` / 本文件进度。
+
+## 11. 进度记录
+
+> 注：原 `does/improvement-plan.md` 台账已随 `a418507`（仓库仅保留源码/配置/部署文件）移出，本节承担本项工作的进度台账。
+
+- [ ] 阶段 1：显式 context 文件（路径校验 + 上限截断 + 三态日志 + `contextFileChars` + 测试）
+- [ ] 阶段 2：run 内 scratchpad（独立读写工具 + 提交排除 + 专项测试）
+- [ ] 阶段 3 前置迁移：issue 文本与编号移出 system prompt（单独提交 + 全量测试）
+- [ ] 阶段 3：repo map（确定性生成器 + lazy `repo_map` 工具 + prompt 注入变体）
+- [ ] 配对 A/B 评估（中等规模公共仓库 + 小仓库对照，分解指标 + 中位数）
+- [ ] 阶段 4：成功修复记忆（opt-in，A/B 证明不提高错误修复率后才考虑）
+
+已完成的前置工作：
+
+- [x] 工具注册机制查明：`tools` 白名单对 extension 工具同样生效，新工具名须随开关加入名单（commit `16ca0a2`，含回归测试）
+- [x] 评审定稿（2026-12-10）：阶段重排、缓存层移除、分解指标 A/B、context 文件人工前置提交
